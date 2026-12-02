@@ -2,7 +2,7 @@ export const STATUT_LABELS: Record<string, string> = {
   present: "Présent",
   retard: "Retard",
   absent: "Absent",
-  absent_justifie: "Absent justifié",
+  absent_justifie: "Absent",
   conge: "Congé",
 };
 
@@ -158,3 +158,5 @@ export function joursOuvresEntre(debut: Date, fin: Date, feries: JourFerie[]): n
   }
   return count;
 }
+/** « jeudi 26 novembre » → « Jeudi 26 novembre » (majuscule initiale seulement) */
+export const majuscule = (s: string) => (s ? s[0].toUpperCase() + s.slice(1) : s);

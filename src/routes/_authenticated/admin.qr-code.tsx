@@ -74,7 +74,7 @@ function QrCodePage() {
   return (
     <div className="space-y-6 max-w-2xl">
       <div>
-        <h1 className="text-2xl md:text-3xl font-semibold">QR code de pointage</h1>
+        <h1 className="text-[1.65rem] leading-tight md:text-[2rem] font-semibold tracking-[-0.02em] text-navy">QR code de pointage</h1>
         <p className="text-muted-foreground">
           Imprimez ce code et affichez-le à l'entrée du bureau. Chaque employé le scanne depuis
           l'application (bouton "Scanner le QR code d'arrivée") pour enregistrer son arrivée du jour.
@@ -118,7 +118,7 @@ function QrCodePage() {
               <Label>Rayon autorisé (mètres)</Label>
               <Input type="number" className="w-32" value={rayon} onChange={(e) => setRayon(Number(e.target.value))} />
             </div>
-            <Button onClick={utiliserMaPosition} disabled={locating}>
+            <Button onClick={utiliserMaPosition} disabled={locating} className="w-full sm:w-auto whitespace-normal h-auto min-h-10">
               {locating ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <MapPin className="w-4 h-4 mr-2" />}
               Utiliser ma position actuelle (être au bureau)
             </Button>

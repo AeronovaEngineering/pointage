@@ -1,31 +1,66 @@
+// Carte de pointage V2 : la journée en trajectoire + UN bouton principal qui
+// propose toujours la prochaine étape (arrivée → pause → reprise → sortie).
+// Règles inchangées côté serveur (pointer_action : GPS, congé, doublons).
+// Changement V2 : la sortie n'est plus bloquée si la pause n'a pas été pointée
+// (pause prise sur chantier) ; elle est alors comptée comme prise.
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { Coffee, Loader2, LogIn, LogOut, MapPin, Palmtree, Play, CheckCircle2 } from "lucide-react";
+import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
-import { Badge } from "@/components/ui/badge";
-import { toast } from "sonner";
-import { Clock, Coffee, Play, LogOut, CheckCircle2, Palmtree, MapPin } from "lucide-react";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { QrScannerButton } from "@/components/QrScannerButton";
-import { STATUT_LABELS, STATUT_CLASS, formatTimeFR, toISODate, formatMinutesEnHeures } from "@/lib/format";
-import { cn } from "@/lib/utils";
-import { getPosition } from "@/lib/pointage-arrivee";
+import { DayTrack } from "@/components/v2/DayTrack";
+import { StatusPill } from "@/components/v2/ui";
+import { toISODate } from "@/lib/format";
+import { getPosition, pointerArriveeAvecPosition } from "@/lib/pointage-arrivee";
 
 type Action = "arrivee" | "pause_debut" | "pause_fin" | "sortie";
 
+const hhmm = (t?: string | null) => (t ? t.slice(0, 5) : null);
+const nowHHMM = () => new Date().toTimeString().slice(0, 5);
+const dureeDepuis = (t: string) => {
+  const [h, m] = t.split(":").map(Number);
+  const d = new Date();
+  const mins = d.getHours() * 60 + d.getMinutes() - (h * 60 + m);
+  if (mins <= 0) return null;
+  return mins >= 60
+    ? `${Math.floor(mins / 60)} h ${String(mins % 60).padStart(2, "0")}`
+    : `${mins} min`;
+};
+
 export function PointageActions({ userId }: { userId: string }) {
   const qc = useQueryClient();
-  const navigate = useNavigate();
   const today = toISODate(new Date());
   const [taches, setTaches] = useState("");
   const [loading, setLoading] = useState<Action | null>(null);
+  const [finOuvert, setFinOuvert] = useState(false);
+  const [maintenant, setMaintenant] = useState(nowHHMM());
 
-  const { data: p } = useQuery({
+  useEffect(() => {
+    const t = setInterval(() => setMaintenant(nowHHMM()), 30_000);
+    return () => clearInterval(t);
+  }, []);
+
+  const { data: p, isLoading } = useQuery({
     queryKey: ["pointage-today", userId, today],
     queryFn: async () => {
-      const { data } = await supabase.from("pointages").select("*").eq("user_id", userId).eq("date", today).maybeSingle();
+      const { data } = await supabase
+        .from("pointages")
+        .select("*")
+        .eq("user_id", userId)
+        .eq("date", today)
+        .maybeSingle();
       return data;
     },
   });
@@ -46,54 +81,77 @@ export function PointageActions({ userId }: { userId: string }) {
     },
   });
 
+  // Horaire du jour (séance unique, Ramadan…) ; 08:00–17:00 par défaut
+  const { data: horaire } = useQuery({
+    queryKey: ["horaire-du-jour", today],
+    staleTime: 60 * 60_000,
+    queryFn: async () => {
+      const { data } = await (supabase as any)
+        .from("horaires_speciaux")
+        .select("heure_debut,heure_fin,libelle")
+        .lte("date_debut", today)
+        .gte("date_fin", today)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      return data as { heure_debut: string; heure_fin: string; libelle: string } | null;
+    },
+  });
+  const debut = hhmm(horaire?.heure_debut) ?? "08:00";
+  const fin = hhmm(horaire?.heure_fin) ?? "17:00";
+
   const hasArrivee = !!p?.heure_pointage;
   const hasPauseDebut = !!p?.heure_debut_pause;
   const hasPauseFin = !!p?.heure_fin_pause;
   const hasSortie = !!p?.heure_sortie;
-  // La fin de journée n'est possible qu'après une pause complète (début + fin)
-  const pauseTaken = hasPauseDebut && hasPauseFin;
+  const enPause = hasPauseDebut && !hasPauseFin;
 
-  // Vérifier si la géolocalisation est configurée
-  const checkGeolocationEnabled = async () => {
-    const { data } = await supabase
-      .from("parametres_bureau")
-      .select("latitude, longitude")
-      .single();
-    return data?.latitude !== null && data?.longitude !== null;
+  const refresh = () => {
+    qc.invalidateQueries({ queryKey: ["pointage-today", userId] });
+    qc.invalidateQueries({ queryKey: ["pointages-month"] });
+    qc.invalidateQueries({ queryKey: ["employee-stats", userId] });
+    qc.invalidateQueries({ queryKey: ["ma-semaine", userId] });
   };
 
-  const doAction = async (action: Action) => {
-    if (action === "sortie" && !pauseTaken) {
-      toast.error("Vous devez prendre votre pause avant de terminer la journée");
-      return;
-    }
+  const pointerArrivee = async () => {
+    setLoading("arrivee");
+    const r = await pointerArriveeAvecPosition();
+    setLoading(null);
+    if (r.status === "success")
+      toast.success(`Arrivée pointée${r.heure ? ` à ${hhmm(r.heure)}` : ""}. Bonne journée !`);
+    else if (r.status === "already") toast.info("Votre arrivée est déjà pointée.");
+    else if (r.status === "location_denied")
+      toast.error("Autorisez l'accès à votre position pour pointer depuis le bureau.");
+    else toast.error(r.message);
+    refresh();
+  };
+
+  const doAction = async (action: Exclude<Action, "arrivee">) => {
     if (action === "sortie" && !taches.trim()) {
-      toast.error("Merci de saisir vos tâches réalisées avant de terminer la journée");
+      toast.error("Indiquez vos tâches du jour pour terminer la journée.");
       return;
     }
     setLoading(action);
-
-    let lat: number | undefined = undefined;
-    let lng: number | undefined = undefined;
-
-    // GPS verification for pause_fin and sortie
+    let lat: number | undefined;
+    let lng: number | undefined;
     if (action === "pause_fin" || action === "sortie") {
-      const gpsEnabled = await checkGeolocationEnabled();
-      if (gpsEnabled) {
+      const { data: bureau } = await supabase
+        .from("parametres_bureau")
+        .select("latitude, longitude")
+        .single();
+      if (bureau?.latitude != null && bureau?.longitude != null) {
         const pos = await getPosition();
         if (!pos) {
-          toast.error("Impossible d'obtenir votre position. Vérifiez les autorisations GPS.");
+          toast.error(
+            "Impossible d'obtenir votre position. Vérifiez l'autorisation de localisation.",
+          );
           setLoading(null);
           return;
         }
         lat = pos.coords.latitude;
         lng = pos.coords.longitude;
-      } else {
-        // GPS not configured, proceed without location
-        toast.info("La vérification GPS n'est pas configurée par l'administrateur.");
       }
     }
-
     const { error } = await supabase.rpc("pointer_action", {
       _action: action,
       _lat: lat,
@@ -101,133 +159,198 @@ export function PointageActions({ userId }: { userId: string }) {
       _taches: action === "sortie" ? taches : undefined,
     });
     setLoading(null);
-
-    if (error) {
-      // Handle specific location errors with custom messages
-      if (error.message.includes("Localisation requise")) {
-        toast.error(error.message);
-        return;
-      }
-      if (error.message.includes("devez être au bureau")) {
-        toast.error("📍 " + error.message);
-        return;
-      }
-      return toast.error(error.message);
+    if (error) return toast.error(error.message);
+    toast.success(
+      action === "pause_debut"
+        ? "Bonne pause."
+        : action === "pause_fin"
+          ? "Reprise enregistrée."
+          : "Journée terminée. Bonne soirée !",
+    );
+    if (action === "sortie") {
+      setTaches("");
+      setFinOuvert(false);
     }
-
-    const msgs: Record<Action, string> = {
-      arrivee: "Arrivée pointée",
-      pause_debut: "Début de pause enregistré",
-      pause_fin: "Reprise du travail enregistrée",
-      sortie: "Fin de journée enregistrée. Bonne soirée !",
-    };
-
-    toast.success(msgs[action]);
-    if (action === "sortie") setTaches("");
-    qc.invalidateQueries({ queryKey: ["pointage-today", userId] });
-    qc.invalidateQueries({ queryKey: ["pointages-month"] });
-    qc.invalidateQueries({ queryKey: ["employee-stats", userId] });
+    refresh();
   };
 
   if (congeAujourdhui) {
     return (
-      <div className="flex items-center gap-3 p-4 rounded-md border border-muted-foreground/30 bg-muted/30 text-muted-foreground">
-        <Palmtree className="w-5 h-5 shrink-0" />
+      <div className="flex items-center gap-3 rounded-xl bg-conge/8 p-4 text-navy">
+        <Palmtree className="h-6 w-6 shrink-0 text-conge" />
         <div>
-          <div className="font-medium text-foreground">Vous êtes en congé aujourd'hui</div>
-          <div className="text-sm">Le pointage est désactivé pendant votre congé.</div>
+          <div className="font-medium">Vous êtes en congé aujourd'hui</div>
+          <div className="text-sm text-muted-foreground">
+            Profitez-en. Le pointage reprend à votre retour.
+          </div>
         </div>
       </div>
     );
   }
 
+  // Phrase d'état et action principale
+  let etat: string;
+  let pill: string;
+  if (!hasArrivee) {
+    etat =
+      maintenant < debut
+        ? `Votre journée commence à ${debut}.`
+        : "Vous n'avez pas encore pointé votre arrivée.";
+    pill = "attendu";
+  } else if (hasSortie) {
+    etat = `Journée terminée à ${hhmm(p!.heure_sortie)}. À demain.`;
+    pill = "parti";
+  } else if (enPause) {
+    etat = `En pause depuis ${hhmm(p!.heure_debut_pause)}${dureeDepuis(p!.heure_debut_pause!) ? ` (${dureeDepuis(p!.heure_debut_pause!)})` : ""}.`;
+    pill = "pause";
+  } else {
+    const d = dureeDepuis(p!.heure_pointage!);
+    etat = `Arrivé à ${hhmm(p!.heure_pointage)}${d ? `, en poste depuis ${d}` : ""}.`;
+    pill = p!.statut === "retard" ? "retard" : "present";
+  }
+
+  const busy = loading !== null;
+  const Spin = <Loader2 className="h-5 w-5 animate-spin" />;
+
   return (
     <div className="space-y-4">
-      {p && (
-        <div className="flex items-center gap-3 flex-wrap">
-          <CheckCircle2 className="w-6 h-6 text-success" />
-          <Badge className={cn(STATUT_CLASS[p.statut], "border")}>{STATUT_LABELS[p.statut]}</Badge>
-          {formatMinutesEnHeures(p.retard_minutes) !== "0 min" ? <span className="text-sm text-muted-foreground">+{formatMinutesEnHeures(p.retard_minutes)}</span> : null}
-        </div>
-      )}
-
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-        <TimeBlock label="Arrivée" time={p?.heure_pointage} icon={Clock} />
-        <TimeBlock label="Début pause" time={p?.heure_debut_pause} icon={Coffee} />
-        <TimeBlock label="Fin pause" time={p?.heure_fin_pause} icon={Play} />
-        <TimeBlock label="Sortie" time={p?.heure_sortie} icon={LogOut} />
-      </div>
-
-      {!hasArrivee && (
-        <div className="flex gap-2">
-          <div className="basis-2/3">
-            <QrScannerButton onArrivee={() => qc.invalidateQueries({ queryKey: ["pointage-today", userId, today] })} />
-          </div>
-          <Button
-            variant="outline"
-            className="basis-1/3"
-            onClick={() => navigate({ to: "/pointage-scan" })}
-          >
-            <MapPin className="w-4 h-4 mr-2" />
-            Pointer
-          </Button>
-        </div>
-      )}
-
-      <div className="grid grid-cols-2 gap-2">
-        <Button variant="outline" disabled={!hasArrivee || hasPauseDebut || hasSortie || loading !== null} onClick={() => doAction("pause_debut")}>
-          <Coffee className="w-4 h-4 mr-2" />Début pause
-        </Button>
-        <Button variant="outline" disabled={!hasPauseDebut || hasPauseFin || hasSortie || loading !== null} onClick={() => doAction("pause_fin")}>
-          <Play className="w-4 h-4 mr-2" />Fin pause
-        </Button>
-        <Button
-          variant="secondary"
-          className="col-span-2"
-          disabled={!hasArrivee || hasSortie || !pauseTaken || !taches.trim() || loading !== null}
-          onClick={() => doAction("sortie")}
-        >
-          <LogOut className="w-4 h-4 mr-2" />Fin de journée
-        </Button>
-        {hasArrivee && !hasSortie && !pauseTaken && (
-          <p className="col-span-2 text-xs text-muted-foreground">
-            {hasPauseDebut
-              ? "Terminez votre pause (Fin pause) pour pouvoir clôturer la journée."
-              : "Prenez votre pause pour pouvoir clôturer la journée."}
-          </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <StatusPill statut={pill} />
+        <span className="text-sm text-muted-foreground">{isLoading ? "…" : etat}</span>
+        {horaire && (
+          <span className="text-xs rounded-full bg-gold-soft px-2 py-0.5 text-gold-deep">
+            {horaire.libelle}
+          </span>
         )}
       </div>
 
-      {hasArrivee && !hasSortie && (
-        <div className="space-y-2 pt-2 border-t">
-          <Label>Tâches réalisées aujourd'hui <span className="text-destructive">*</span> (requis pour terminer la journée)</Label>
-          <Textarea
-            placeholder="Ex: développement de la page profil, corrections de bugs sur le module de pointage, réunion avec l'équipe design…"
-            value={taches}
-            onChange={(e) => setTaches(e.target.value)}
-            rows={4}
-          />
+      <DayTrack
+        arrivee={p?.heure_pointage}
+        debutPause={p?.heure_debut_pause}
+        finPause={p?.heure_fin_pause}
+        sortie={p?.heure_sortie}
+        debut={debut}
+        fin={fin}
+        maintenant={hasArrivee && !hasSortie ? maintenant : null}
+      />
+
+      {!hasSortie && (
+        <div className="grid gap-2 sm:grid-cols-[1fr_auto]">
+          {!hasArrivee ? (
+            <>
+              <Button
+                size="lg"
+                className="h-14 text-base rounded-xl"
+                disabled={busy}
+                onClick={pointerArrivee}
+              >
+                {loading === "arrivee" ? Spin : <MapPin className="h-5 w-5" />}
+                Pointer mon arrivée
+              </Button>
+              <div className="sm:w-56 [&_button]:h-14 [&_button]:rounded-xl">
+                <QrScannerButton onArrivee={refresh} />
+              </div>
+            </>
+          ) : enPause ? (
+            <Button
+              size="lg"
+              className="h-14 text-base rounded-xl sm:col-span-2"
+              disabled={busy}
+              onClick={() => doAction("pause_fin")}
+            >
+              {loading === "pause_fin" ? Spin : <Play className="h-5 w-5" />}
+              Reprendre le travail
+            </Button>
+          ) : (
+            <>
+              {!hasPauseDebut ? (
+                <Button
+                  size="lg"
+                  className="h-14 text-base rounded-xl"
+                  disabled={busy}
+                  onClick={() => doAction("pause_debut")}
+                >
+                  {loading === "pause_debut" ? Spin : <Coffee className="h-5 w-5" />}
+                  Commencer ma pause
+                </Button>
+              ) : (
+                <Button
+                  size="lg"
+                  className="h-14 text-base rounded-xl"
+                  disabled={busy}
+                  onClick={() => setFinOuvert(true)}
+                >
+                  <LogOut className="h-5 w-5" />
+                  Terminer ma journée
+                </Button>
+              )}
+              {!hasPauseDebut && (
+                <Button
+                  size="lg"
+                  variant="outline"
+                  className="h-14 rounded-xl sm:w-56"
+                  disabled={busy}
+                  onClick={() => setFinOuvert(true)}
+                >
+                  <LogOut className="h-5 w-5" />
+                  Terminer ma journée
+                </Button>
+              )}
+            </>
+          )}
         </div>
       )}
 
       {hasSortie && p?.taches_realisees && (
-        <div className="p-3 rounded bg-muted/50 text-sm">
-          <div className="font-medium mb-1">Tâches réalisées :</div>
-          <p className="text-muted-foreground whitespace-pre-wrap">{p.taches_realisees}</p>
+        <div className="rounded-xl bg-muted/60 p-3 text-sm">
+          <div className="mb-1 flex items-center gap-1.5 font-medium text-navy">
+            <CheckCircle2 className="h-4 w-4 text-success" />
+            Tâches du jour
+          </div>
+          <p className="whitespace-pre-wrap text-muted-foreground">{p.taches_realisees}</p>
         </div>
       )}
-    </div>
-  );
-}
 
-function TimeBlock({ label, time, icon: Icon }: { label: string; time: string | null | undefined; icon: any }) {
-  return (
-    <div className={cn("p-3 rounded-md border flex items-center gap-2", time ? "bg-success/10 border-success/30" : "bg-muted/30")}>
-      <Icon className={cn("w-4 h-4", time ? "text-success" : "text-muted-foreground")} />
-      <div className="min-w-0">
-        <div className="text-xs text-muted-foreground">{label}</div>
-        <div className="font-semibold text-sm">{formatTimeFR(time ?? null)}</div>
-      </div>
+      <Dialog open={finOuvert} onOpenChange={setFinOuvert}>
+        <DialogContent className="max-w-md w-[calc(100vw-1.5rem)] rounded-2xl">
+          <DialogHeader>
+            <DialogTitle>Terminer ma journée</DialogTitle>
+            <DialogDescription>
+              Qu'avez-vous réalisé aujourd'hui ? C'est obligatoire pour pointer la sortie.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            <Label htmlFor="taches">Tâches réalisées</Label>
+            <Textarea
+              id="taches"
+              autoFocus
+              placeholder="Ex. : plans du lot 2 mis à jour, visite de chantier à Raoued, réunion client…"
+              value={taches}
+              onChange={(e) => setTaches(e.target.value)}
+              rows={5}
+            />
+            {!hasPauseDebut && (
+              <p className="text-xs text-muted-foreground">
+                Vous n'avez pas pointé de pause : elle sera comptée comme prise. Si vous ne l'avez
+                pas prise, signalez-le à l'administration.
+              </p>
+            )}
+          </div>
+          <DialogFooter className="gap-2 sm:gap-0">
+            <Button variant="ghost" onClick={() => setFinOuvert(false)}>
+              Annuler
+            </Button>
+            <Button disabled={busy || !taches.trim()} onClick={() => doAction("sortie")}>
+              {loading === "sortie" ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <LogIn className="h-4 w-4 rotate-180" />
+              )}
+              Pointer ma sortie
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

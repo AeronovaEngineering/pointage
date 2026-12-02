@@ -1,167 +1,335 @@
+// Calendrier mensuel d'un employé (V2) : cellules compactes, couleur douce par
+// statut, heure d'arrivée ; un jour sélectionné montre sa trajectoire et ses
+// tâches. Utilisé par l'employé (tableau de bord) et l'admin (calendrier).
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
-import { ChevronLeft, ChevronRight, XCircle } from "lucide-react";
-import { STATUT_CLASS, STATUT_LABELS, monthDays, toISODate, formatMinutesEnHeures } from "@/lib/format";
+import { Skeleton } from "@/components/ui/skeleton";
+import { DayTrack } from "@/components/v2/DayTrack";
+import { StatusPill } from "@/components/v2/ui";
+import { majuscule, monthDays, toISODate } from "@/lib/format";
+import {
+  COULEUR_RETARD,
+  COULEUR_TOLERE,
+  STYLE_JOUR,
+  categorieJour,
+  estRetard,
+  fmtSolde,
+  minutesRetard,
+  estAbsentSansPointage,
+  estJourRepos,
+  premiersPointages,
+  soldeJour,
+} from "@/lib/journee";
 import { cn } from "@/lib/utils";
 
 const JOURS = ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"];
-const MOIS = ["Janvier", "Février", "Mars", "Avril", "Mai", "Juin", "Juillet", "Août", "Septembre", "Octobre", "Novembre", "Décembre"];
 
-export function EmployeeCalendar({ userId }: { userId: string }) {
-  const [cursor, setCursor] = useState(new Date());
+export type JourStatut =
+  "present" | "retard" | "absent" | "absent_justifie" | "conge" | "ferie" | "weekend" | "futur";
+
+export const CELL: Record<JourStatut, string> = {
+  present: "bg-success/[0.09] text-navy",
+  retard: "bg-warning/[0.16] text-navy",
+  absent: "bg-destructive/[0.10] text-destructive",
+  absent_justifie: "bg-info/[0.10] text-info",
+  conge: "bg-conge/[0.12] text-conge",
+  ferie: "bg-ferie/[0.12] text-ferie",
+  weekend: "bg-transparent text-muted-foreground/60",
+  futur: "bg-card text-muted-foreground",
+};
+
+const LEGENDE: { k: JourStatut; label: string; dot: string }[] = [
+  { k: "present", label: "Présent", dot: "bg-success" },
+  { k: "retard", label: "Retard (après 08:30)", dot: "bg-warning" },
+  { k: "absent", label: "Absent", dot: "bg-destructive" },
+  { k: "conge", label: "Congé", dot: "bg-conge" },
+  { k: "ferie", label: "Férié", dot: "bg-ferie" },
+];
+
+// admin = vue administrateur : couleur selon le temps travaillé + heures sup. du jour.
+// Vue employé : couleur selon le statut (le retard ne compte qu'après 08:30).
+export function EmployeeCalendar({
+  userId,
+  admin = false,
+  onMoisChange,
+}: {
+  userId: string;
+  admin?: boolean;
+  /** Appelé avec le 1er du mois affiché, à chaque changement de mois. */
+  onMoisChange?: (premierDuMois: Date) => void;
+}) {
+  const [cursor, setCursor] = useState(() => new Date());
+  const [choisi, setChoisi] = useState<string | null>(null);
   const year = cursor.getFullYear();
   const monthIdx = cursor.getMonth();
+  const start = toISODate(new Date(year, monthIdx, 1));
+  const end = toISODate(new Date(year, monthIdx + 1, 0));
   const days = monthDays(year, monthIdx);
   const firstDayOfWeek = (new Date(year, monthIdx, 1).getDay() + 6) % 7;
-  const today = new Date();
+  const todayISO = toISODate(new Date());
 
-  const { data: pointages = [] } = useQuery({
+  useEffect(() => {
+    onMoisChange?.(new Date(year, monthIdx, 1));
+  }, [year, monthIdx]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const { data: debutSuivi } = useQuery({
+    queryKey: ["premier-pointage", userId],
+    queryFn: async () => (await premiersPointages([userId])).get(userId) ?? null,
+    staleTime: 10 * 60 * 1000,
+  });
+
+  const { data, isLoading } = useQuery({
     queryKey: ["pointages-month", userId, year, monthIdx],
     queryFn: async () => {
-      const start = toISODate(new Date(year, monthIdx, 1));
-      const end = toISODate(new Date(year, monthIdx + 1, 0));
-      const { data } = await supabase.from("pointages").select("date,statut,heure_pointage,retard_minutes").eq("user_id", userId).gte("date", start).lte("date", end);
-      return data ?? [];
-    },
-  });
-  const { data: conges = [] } = useQuery({
-    queryKey: ["conges-month", userId, year, monthIdx],
-    queryFn: async () => {
-      const start = toISODate(new Date(year, monthIdx, 1));
-      const end = toISODate(new Date(year, monthIdx + 1, 0));
-      const { data } = await supabase
-        .from("demandes")
-        .select("date_debut,date_fin")
-        .eq("user_id", userId)
-        .eq("statut", "approuve")
-        .eq("type", "conge_annuel")
-        .lte("date_debut", end)
-        .gte("date_fin", start);
-      return data ?? [];
-    },
-  });
-
-  const congeSet = new Set<string>();
-  conges.forEach((c) => {
-    let d = new Date(c.date_debut);
-    const fin = new Date(c.date_fin);
-    while (d <= fin) {
-      congeSet.add(toISODate(d));
-      d = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1);
-    }
-  });
-  const { data: feries = [] } = useQuery({
-    queryKey: ["feries-month", year, monthIdx],
-    queryFn: async () => {
-      const start = toISODate(new Date(year, monthIdx, 1));
-      const end = toISODate(new Date(year, monthIdx + 1, 0));
-      const { data } = await supabase.from("jours_feries").select("date,libelle").gte("date", start).lte("date", end);
-      return data ?? [];
+      const [{ data: pts }, { data: conges }, { data: feries }] = await Promise.all([
+        supabase
+          .from("pointages")
+          .select(
+            "date,statut,heure_pointage,heure_debut_pause,heure_fin_pause,heure_sortie,retard_minutes,taches_realisees,bilan_jour_minutes",
+          )
+          .eq("user_id", userId)
+          .gte("date", start)
+          .lte("date", end),
+        supabase
+          .from("demandes")
+          .select("date_debut,date_fin")
+          .eq("user_id", userId)
+          .eq("statut", "approuve")
+          .eq("type", "conge_annuel")
+          .lte("date_debut", end)
+          .gte("date_fin", start),
+        supabase.from("jours_feries").select("date,libelle").gte("date", start).lte("date", end),
+      ]);
+      const congeSet = new Set<string>();
+      (conges ?? []).forEach((c) => {
+        const d = new Date(`${c.date_debut}T12:00:00`);
+        const f = new Date(`${c.date_fin}T12:00:00`);
+        while (d <= f) {
+          congeSet.add(toISODate(d));
+          d.setDate(d.getDate() + 1);
+        }
+      });
+      return {
+        pts: new Map((pts ?? []).map((p: any) => [p.date, p])),
+        congeSet,
+        feries: new Map((feries ?? []).map((f) => [f.date, f.libelle])),
+      };
     },
   });
 
-  const map = new Map(pointages.map((p) => [p.date, p]));
-  const ferieSet = new Map(feries.map((f) => [f.date, f.libelle]));
+  const statutDu = (d: Date): JourStatut => {
+    const iso = toISODate(d);
+    const p = data?.pts.get(iso);
+    if (p?.statut === "present" || p?.statut === "retard")
+      return estRetard(p, data?.feries) ? "retard" : "present";
+    if (p?.statut && p.statut in CELL) return p.statut as JourStatut;
+    if (data?.congeSet.has(iso)) return "conge";
+    if (data?.feries.has(iso)) return "ferie";
+    if (d.getDay() === 0 || d.getDay() === 6) return "weekend";
+    return estAbsentSansPointage(iso, todayISO, debutSuivi) ? "absent" : "futur";
+  };
+
+  const selection = choisi ?? (data?.pts.has(todayISO) ? todayISO : null);
+  const pSel = selection ? data?.pts.get(selection) : null;
+  const libelleMois = useMemo(
+    () =>
+      majuscule(
+        new Date(year, monthIdx, 1).toLocaleDateString("fr-FR", { month: "long", year: "numeric" }),
+      ),
+    [year, monthIdx],
+  );
 
   return (
     <div>
-      <div className="flex items-center justify-between mb-4">
-        <Button variant="outline" size="icon" onClick={() => setCursor(new Date(year, monthIdx - 1, 1))}>
-          <ChevronLeft className="w-4 h-4" />
-        </Button>
-        <div className="font-semibold text-lg">{MOIS[monthIdx]} {year}</div>
-        <Button variant="outline" size="icon" onClick={() => setCursor(new Date(year, monthIdx + 1, 1))}>
-          <ChevronRight className="w-4 h-4" />
-        </Button>
+      <div className="mb-3 flex items-center justify-between">
+        <div className="font-semibold text-navy">{libelleMois}</div>
+        <div className="flex gap-1">
+          <Button
+            variant="outline"
+            size="icon"
+            className="h-8 w-8 rounded-full"
+            aria-label="Mois précédent"
+            onClick={() => {
+              setCursor(new Date(year, monthIdx - 1, 1));
+              setChoisi(null);
+            }}
+          >
+            <ChevronLeft className="h-4 w-4" />
+          </Button>
+          <Button
+            variant="outline"
+            size="icon"
+            className="h-8 w-8 rounded-full"
+            aria-label="Mois suivant"
+            onClick={() => {
+              setCursor(new Date(year, monthIdx + 1, 1));
+              setChoisi(null);
+            }}
+          >
+            <ChevronRight className="h-4 w-4" />
+          </Button>
+        </div>
       </div>
 
-      <div className="grid grid-cols-7 gap-1 text-center text-xs text-muted-foreground mb-1">
-        {JOURS.map((j) => <div key={j} className="py-1">{j}</div>)}
+      <div className="mb-1 grid grid-cols-7 gap-1 text-center text-[11px] text-muted-foreground">
+        {JOURS.map((j) => (
+          <div key={j}>{j}</div>
+        ))}
       </div>
 
-      <div className="grid grid-cols-7 gap-1">
-        {Array.from({ length: firstDayOfWeek }).map((_, i) => <div key={"e" + i} />)}
-        {days.map((d) => {
-          const iso = toISODate(d);
-          const p = map.get(iso);
-          const ferie = ferieSet.get(iso);
-          const dow = d.getDay();
-          const isWeekend = dow === 0 || dow === 6;
-          const isToday = iso === toISODate(today);
-          const isFuture = d > today;
-          
-          // Determine the statut for this day
-          let statut = p?.statut;
-          let isAbsentWithoutPointage = false;
-          
-          // Only apply absence logic if NO pointage exists
-          if (!p && !isWeekend && !ferie && !congeSet.has(iso) && !isFuture) {
-            statut = "absent";
-            isAbsentWithoutPointage = true;
-          }
+      {isLoading ? (
+        <Skeleton className="h-64 w-full rounded-xl" />
+      ) : (
+        <div className="grid grid-cols-7 gap-1">
+          {Array.from({ length: firstDayOfWeek }).map((_, i) => (
+            <div key={"e" + i} />
+          ))}
+          {days.map((d) => {
+            const iso = toISODate(d);
+            const s = statutDu(d);
+            const p = data?.pts.get(iso);
+            const ferie = data?.feries.get(iso);
+            const cliquable = !!p || s === "conge" || s === "ferie";
+            const cat = admin ? categorieJour(p, todayISO, data?.feries) : null;
+            const solde = admin && cat && cat !== "repos" ? soldeJour(p, todayISO) : null;
+            return (
+              <button
+                key={iso}
+                type="button"
+                disabled={!cliquable}
+                onClick={() => setChoisi(iso)}
+                title={ferie ?? undefined}
+                className={cn(
+                  "flex h-12 sm:h-16 flex-col items-start justify-between rounded-lg p-1.5 text-left transition-colors",
+                  cat ? STYLE_JOUR[cat].cell : CELL[s],
+                  cliquable && "hover:ring-1 hover:ring-navy/20",
+                  iso === todayISO && "ring-1 ring-gold",
+                  selection === iso && "ring-2 ring-navy",
+                )}
+              >
+                <span className="flex w-full items-center justify-between">
+                  <span className="text-xs font-semibold tabular">{d.getDate()}</span>
+                  {p && estRetard(p, data?.feries) && (
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#c2410c]" aria-label="retard" />
+                  )}
+                </span>
+                <span className="hidden sm:block text-[10px] leading-none tabular opacity-80">
+                  {p?.heure_pointage
+                    ? solde != null
+                      ? `${p.heure_pointage.slice(0, 5)} · ${fmtSolde(solde)}`
+                      : p.heure_pointage.slice(0, 5)
+                    : s === "conge"
+                      ? "Congé"
+                      : s === "ferie"
+                        ? "Férié"
+                        : ""}
+                </span>
+                <span className="sm:hidden h-1 w-1" />
+              </button>
+            );
+          })}
+        </div>
+      )}
 
-          // Determine the CSS class
-          let cellClass = "bg-card";
-          
-          // PRIORITY: If pointage exists, use its statut class
-          if (p && statut) {
-            if (statut === "present") cellClass = STATUT_CLASS.present;
-            else if (statut === "retard") cellClass = STATUT_CLASS.retard;
-            else if (statut === "absent") cellClass = STATUT_CLASS.absent;
-            else if (statut === "absent_justifie") cellClass = STATUT_CLASS.absent_justifie;
-            else if (statut === "conge") cellClass = STATUT_CLASS.conge;
-          } else if (congeSet.has(iso)) {
-            cellClass = STATUT_CLASS.conge;
-          } else if (isAbsentWithoutPointage) {
-            cellClass = STATUT_CLASS.absent;
-          } else if (ferie) {
-            cellClass = "statut-ferie";
-          } else if (isWeekend) {
-            cellClass = "bg-muted/40 border-transparent text-muted-foreground";
-          }
+      <div className="mt-3 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
+        {(admin
+          ? [
+              ...(["court", "complet", "sup", "repos"] as const).map((k) => ({
+                k,
+                label: STYLE_JOUR[k].label,
+                dot: STYLE_JOUR[k].dot,
+              })),
+              ...LEGENDE.filter((l) => ["absent", "conge", "ferie"].includes(l.k)),
+            ]
+          : LEGENDE
+        ).map((l) => (
+          <span key={l.k} className="inline-flex items-center gap-1.5">
+            <span className={cn("h-2 w-2 rounded-full", l.dot)} />
+            {l.label}
+          </span>
+        ))}
+        {admin && (
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-1.5 w-1.5 rounded-full bg-[#c2410c]" />
+            Retard (après 08:30)
+          </span>
+        )}
+      </div>
 
-          // Determine if we should show a status label at the bottom
-          const showCongeLabel = congeSet.has(iso);
-          const showAbsentIcon = !showCongeLabel && statut === "absent";
-          const showJustifieLabel = !showCongeLabel && statut === "absent_justifie";
-          const showTimeLabel = !showCongeLabel && p?.heure_pointage && p?.statut !== "absent" && p?.statut !== "absent_justifie";
-          const showRetardLabel = !showCongeLabel && p?.retard_minutes;
-
-          return (
-            <div
-              key={iso}
-              className={cn(
-                "aspect-square p-1 rounded-md border text-xs flex flex-col items-start justify-between",
-                cellClass,
-                isToday && "ring-2 ring-primary",
+      {selection && (
+        <div className="mt-4 rounded-xl border bg-background/60 p-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-medium text-navy">
+              {majuscule(
+                new Date(`${selection}T12:00:00`).toLocaleDateString("fr-FR", {
+                  weekday: "long",
+                  day: "numeric",
+                  month: "long",
+                }),
               )}
-              title={ferie || (p ? STATUT_LABELS[p.statut] : isAbsentWithoutPointage ? "Absent" : "")}
-            >
-              <span className="font-medium">{d.getDate()}</span>
-              {showCongeLabel && <span className="text-[10px] opacity-80">Congé</span>}
-              {showAbsentIcon && <XCircle className="w-3 h-3 text-destructive" />}
-              {showJustifieLabel && <span className="text-[10px] opacity-80">Justifié</span>}
-              {showTimeLabel && (
-                <span className="text-[10px] opacity-80">{p.heure_pointage.slice(0, 5)}</span>
-              )}
-              {showRetardLabel && <span className="text-[10px] opacity-80">+{formatMinutesEnHeures(p.retard_minutes)}</span>}
-            </div>
-          );
-        })}
-      </div>
-
-      {/* 🟢 LÉGENDE */}
-      <div className="mt-4 flex flex-wrap gap-2 text-xs">
-        <Badge variant="outline" className="statut-present border">Présent</Badge>
-        <Badge variant="outline" className="statut-retard border">Retard</Badge>
-        <Badge variant="outline" className="statut-absent border">Absent</Badge>
-        <Badge variant="outline" className="statut-justifie border">Justifié</Badge>
-        <Badge variant="outline" className="statut-conge border">Congé</Badge>
-        <Badge variant="outline" className="statut-ferie border">Férié</Badge>
-      </div>
+            </span>
+            {pSel ? (
+              <>
+                <StatusPill
+                  statut={
+                    pSel.statut === "present" || pSel.statut === "retard"
+                      ? estRetard(pSel, data?.feries) ? "retard" : "present"
+                      : pSel.statut
+                  }
+                />
+                {minutesRetard(pSel) > 0 && !estJourRepos(pSel.date) && (
+                  <span
+                    className={cn(
+                      "text-sm font-medium tabular",
+                      estRetard(pSel, data?.feries) ? COULEUR_RETARD : COULEUR_TOLERE,
+                    )}
+                  >
+                    +{minutesRetard(pSel)} min de retard
+                  </span>
+                )}
+                {admin && soldeJour(pSel, todayISO) != null && !estJourRepos(pSel.date, data?.feries) && (
+                  <span
+                    className={cn(
+                      "text-sm font-medium tabular",
+                      (soldeJour(pSel, todayISO) ?? 0) > 60
+                        ? "text-[#1d4ed8]"
+                        : (soldeJour(pSel, todayISO) ?? 0) < 0
+                          ? "text-[#b45309]"
+                          : "text-success",
+                    )}
+                  >
+                    {fmtSolde(soldeJour(pSel, todayISO)!)} heures sup. du jour
+                  </span>
+                )}
+                {admin && estJourRepos(pSel.date, data?.feries) && (
+                  <span className="text-sm font-medium text-gold-deep">journée payée double</span>
+                )}
+              </>
+            ) : data?.feries.get(selection) ? (
+              <StatusPill statut="ferie" label={data.feries.get(selection)} />
+            ) : data?.congeSet.has(selection) ? (
+              <StatusPill statut="conge" />
+            ) : null}
+          </div>
+          {pSel?.heure_pointage && (
+            <DayTrack
+              className="mt-1"
+              arrivee={pSel.heure_pointage}
+              debutPause={pSel.heure_debut_pause}
+              finPause={pSel.heure_fin_pause}
+              sortie={pSel.heure_sortie}
+            />
+          )}
+          {pSel?.taches_realisees && (
+            <p className="whitespace-pre-wrap text-sm text-muted-foreground">
+              {pSel.taches_realisees}
+            </p>
+          )}
+        </div>
+      )}
     </div>
   );
 }

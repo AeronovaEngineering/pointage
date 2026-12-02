@@ -50,7 +50,7 @@ function AdminFeries() {
   return (
     <div className="space-y-6 max-w-3xl">
       <div>
-        <h1 className="text-2xl md:text-3xl font-semibold">Jours fériés</h1>
+        <h1 className="text-[1.65rem] leading-tight md:text-[2rem] font-semibold tracking-[-0.02em] text-navy">Jours fériés</h1>
         <p className="text-muted-foreground">Gérez le calendrier des jours fériés (fêtes religieuses à ajouter chaque année)</p>
       </div>
 

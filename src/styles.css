@@ -34,8 +34,14 @@
   --color-warning-foreground: var(--warning-foreground);
   --color-info: var(--info);
   --color-info-foreground: var(--info-foreground);
-  --color-conge: oklch(0.45 0.18 305);
-  --color-ferie: oklch(0.4 0.1 190);
+  --color-conge: #6b5ba6;
+  --color-ferie: #5b7f86;
+  --color-gold: var(--gold);
+  --color-gold-soft: var(--gold-soft);
+  --color-gold-deep: var(--gold-deep);
+  --color-navy: var(--navy);
+  --color-navy-deep: var(--navy-deep);
+  --font-sans: "Instrument Sans Variable", system-ui, sans-serif;
   --color-sidebar: var(--sidebar);
   --color-sidebar-foreground: var(--sidebar-foreground);
   --color-sidebar-primary: var(--sidebar-primary);
@@ -46,60 +52,94 @@
   --color-sidebar-ring: var(--sidebar-ring);
 }
 
+/* Aeronova V2 : bleu marine + laiton (le doré des documents PDF) */
 :root {
-  --radius: 0.625rem;
-  --background: oklch(0.985 0.005 250);
-  --foreground: oklch(0.18 0.04 260);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.18 0.04 260);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.18 0.04 260);
-  --primary: oklch(0.44 0.19 265);
-  --primary-foreground: oklch(0.99 0 0);
-  --secondary: oklch(0.955 0.015 250);
-  --secondary-foreground: oklch(0.22 0.05 260);
-  --muted: oklch(0.955 0.015 250);
-  --muted-foreground: oklch(0.5 0.03 258);
-  --accent: oklch(0.62 0.19 258);
-  --accent-foreground: oklch(0.99 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
-  --destructive-foreground: oklch(0.99 0 0);
-  --success: oklch(0.62 0.17 155);
-  --success-foreground: oklch(0.99 0 0);
-  --warning: oklch(0.78 0.16 78);
-  --warning-foreground: oklch(0.2 0.04 260);
-  --info: oklch(0.68 0.14 235);
-  --info-foreground: oklch(0.99 0 0);
-  --border: oklch(0.9 0.015 255);
-  --input: oklch(0.9 0.015 255);
-  --ring: oklch(0.44 0.19 265);
-  --sidebar: oklch(0.22 0.05 260);
-  --sidebar-foreground: oklch(0.96 0.01 250);
-  --sidebar-primary: oklch(0.62 0.19 258);
-  --sidebar-primary-foreground: oklch(0.99 0 0);
-  --sidebar-accent: oklch(0.28 0.05 260);
-  --sidebar-accent-foreground: oklch(0.96 0.01 250);
-  --sidebar-border: oklch(0.3 0.04 260);
-  --sidebar-ring: oklch(0.62 0.19 258);
+  --radius: 0.75rem;
+  --background: #f6f7f9;
+  --foreground: #13233a;
+  --card: #ffffff;
+  --card-foreground: #13233a;
+  --popover: #ffffff;
+  --popover-foreground: #13233a;
+  --primary: #1b3150;
+  --primary-foreground: #ffffff;
+  --secondary: #eef1f5;
+  --secondary-foreground: #13233a;
+  --muted: #eef1f5;
+  --muted-foreground: #5e6b7d;
+  --accent: #eef1f5;
+  --accent-foreground: #13233a;
+  --destructive: #b4443a;
+  --destructive-foreground: #ffffff;
+  --success: #2f7d5b;
+  --success-foreground: #ffffff;
+  --warning: #c98a1b;
+  --warning-foreground: #13233a;
+  --info: #3d6fa5;
+  --info-foreground: #ffffff;
+  --border: #e3e7ed;
+  --input: #d9dee6;
+  --ring: #b0893e;
+  --gold: #b0893e;
+  --gold-soft: #f3ecdd;
+  --gold-deep: #8a6a2c;
+  --navy: #13233a;
+  --navy-deep: #0f1c2e;
+  --sidebar: #0f1c2e;
+  --sidebar-foreground: #dfe5ee;
+  --sidebar-primary: #b0893e;
+  --sidebar-primary-foreground: #0f1c2e;
+  --sidebar-accent: #182b44;
+  --sidebar-accent-foreground: #ffffff;
+  --sidebar-border: #1d3049;
+  --sidebar-ring: #b0893e;
 }
 
 @layer base {
   * {
     border-color: var(--color-border);
   }
+  html {
+    -webkit-tap-highlight-color: transparent;
+  }
   body {
     background-color: var(--color-background);
     color: var(--color-foreground);
-    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-family: "Instrument Sans Variable", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-feature-settings: "ss01";
+    -webkit-font-smoothing: antialiased;
   }
-  h1, h2, h3, h4 { font-weight: 600; letter-spacing: -0.01em; }
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-weight: 600;
+    letter-spacing: -0.015em;
+  }
+  :focus-visible {
+    outline: 2px solid var(--gold);
+    outline-offset: 2px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+/* Chiffres alignés (heures, montants) */
+@utility tabular {
+  font-variant-numeric: tabular-nums;
 }
 
 @utility card-elevated {
   background-color: var(--color-card);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
-  box-shadow: 0 1px 3px 0 rgb(15 23 42 / 0.06), 0 1px 2px -1px rgb(15 23 42 / 0.04);
+  box-shadow: 0 1px 0 rgb(19 35 58 / 0.04);
 }
 
 @utility statut-present {
@@ -109,7 +149,7 @@
 }
 @utility statut-retard {
   background-color: color-mix(in oklch, var(--color-warning) 20%, transparent);
-  color: oklch(0.45 0.12 78);
+  color: #8a5f0f;
   border: 1px solid color-mix(in oklch, var(--color-warning) 40%, transparent);
 }
 @utility statut-absent {
@@ -207,4 +247,16 @@
 .rdp-day_outside {
   opacity: 0.3 !important;
   background-color: transparent !important;
+}
+/* Barre de défilement masquée (onglets défilants sur mobile) */
+@utility no-scrollbar {
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/* Espace sous le contenu pour la barre de navigation mobile (encoche iPhone comprise) */
+@utility pb-safe-nav {
+  padding-bottom: calc(5rem + env(safe-area-inset-bottom));
 }

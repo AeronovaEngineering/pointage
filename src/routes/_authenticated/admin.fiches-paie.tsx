@@ -17,6 +17,7 @@ import {
   validerFichePaie,
 } from "@/lib/fiche-paie";
 import { downloadFichePaiePDF } from "@/lib/fiche-paie-pdf";
+import { calculerHeuresSup, fmtDuree } from "@/lib/heures-sup";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -114,7 +115,7 @@ function AdminFichesPaie() {
   return (
     <div className="space-y-6 max-w-3xl">
       <div>
-        <h1 className="text-2xl md:text-3xl font-semibold">Fiches de paie</h1>
+        <h1 className="text-[1.65rem] leading-tight md:text-[2rem] font-semibold tracking-[-0.02em] text-navy">Fiches de paie</h1>
         <p className="text-muted-foreground">Générer, vérifier et valider les bulletins de paie mensuels</p>
       </div>
 
@@ -263,6 +264,8 @@ function FicheEditor({
           <Stat label="H. sup." value={`${fiche.heures_supplementaires.toFixed(1)}h`} />
         </div>
 
+        <CumulHeuresSup userId={fiche.user_id} mois={fiche.mois} />
+
         <div className="space-y-1 max-w-xs">
           <Label>Type de virement</Label>
           <Select
@@ -338,6 +341,15 @@ function FicheEditor({
           <span className="font-semibold flex items-center gap-2"><Wallet className="w-4 h-4" />Net à payer</span>
           <span className="text-xl font-bold text-primary">{net.toFixed(2)} DT</span>
         </div>
+        {Number(fiche.prime_repas ?? 0) > 0 && (
+          <div className="flex justify-between items-center rounded-lg border px-4 py-2 text-sm">
+            <span>
+              Prime de repas (carte Pluxee)
+              <span className="ml-2 text-xs text-muted-foreground">hors net, versée sur la carte</span>
+            </span>
+            <span className="font-semibold tabular">{Number(fiche.prime_repas).toFixed(2)} DT</span>
+          </div>
+        )}
 
         <div className="flex flex-wrap gap-2 justify-end">
           <Button
@@ -405,6 +417,29 @@ function FicheEditor({
         </div>
       </CardContent>
     </Card>
+  );
+}
+
+// Heures sup. du mois + cumul de l'année (payées en fin d'année, bilan annuel).
+// Affichage admin uniquement : n'entre ni dans le calcul ni dans le PDF de la fiche.
+function CumulHeuresSup({ userId, mois }: { userId: string; mois: string }) {
+  const annee = Number(mois.slice(0, 4));
+  const { data } = useQuery({
+    queryKey: ["hs-employe", userId, annee],
+    queryFn: () => calculerHeuresSup(userId, annee),
+  });
+  const m = data?.par_mois?.find((x) => x.mois.slice(0, 7) === mois.slice(0, 7));
+  if (!data) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-x-6 gap-y-1 rounded-lg border border-dashed px-3 py-2 text-sm">
+      <span className="text-muted-foreground">Heures sup. (bilan annuel)</span>
+      <span>
+        Ce mois : <b>{fmtDuree(m?.minutes_net ?? 0, true)}</b>
+      </span>
+      <span>
+        Cumul {annee} : <b>{fmtDuree(m ? m.cumul_minutes : data.minutes_net, true)}</b>
+      </span>
+    </div>
   );
 }
 

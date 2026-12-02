@@ -1,16 +1,27 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
+import { CalendarCheck2, Inbox } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { fetchCurrentUser, displayName } from "@/lib/current-user";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
-import { Textarea } from "@/components/ui/textarea";
-import { Badge } from "@/components/ui/badge";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogFooter, DialogDescription } from "@/components/ui/dialog";
-import { toast } from "sonner";
-import { DEMANDE_TYPE_LABELS, formatDateFR } from "@/lib/format";
-import { Check, X, FileText, Send } from "lucide-react";
+import { majuscule, toISODate } from "@/lib/format";
+import {
+  DemandeCard,
+  autresAbsentsSur,
+  joursOuvres,
+  libelleDemande,
+  resumeDemande,
+  type DemandeAdmin,
+} from "@/components/v2/DemandeCard";
+import {
+  EmptyState,
+  PageHeader,
+  Panel,
+  RowsSkeleton,
+  StatusPill,
+  UserAvatar,
+} from "@/components/v2/ui";
+import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/_authenticated/admin/demandes")({
   beforeLoad: async () => {
@@ -20,273 +31,238 @@ export const Route = createFileRoute("/_authenticated/admin/demandes")({
   component: AdminDemandes,
 });
 
-function AdminDemandes() {
-  const qc = useQueryClient();
+type Onglet = "a_traiter" | "historique";
+const TYPES: { key: string; label: string }[] = [
+  { key: "tous", label: "Toutes" },
+  { key: "conge_annuel", label: "Congés" },
+  { key: "sortie_anticipee", label: "Sorties" },
+  { key: "absence_exceptionnelle", label: "Absences" },
+  { key: "avance", label: "Avances" },
+  { key: "justificatif", label: "Justificatifs" },
+];
 
-  // Fetch demandes + profiles séparément (fiable, indépendant de la résolution FK PostgREST)
-  const { data: demandes = [], isLoading: loadingD } = useQuery({
+function AdminDemandes() {
+  const [onglet, setOnglet] = useState<Onglet>("a_traiter");
+  const [type, setType] = useState("tous");
+  const today = toISODate(new Date());
+
+  const { data, isLoading } = useQuery({
     queryKey: ["admin-demandes"],
     queryFn: async () => {
-      const [{ data: rows, error }, { data: profs }] = await Promise.all([
-        supabase.from("demandes").select("*").order("created_at", { ascending: false }),
-        supabase.from("profiles").select("id,nom,prenom,email,telephone"),
-      ]);
+      const [{ data: dem, error }, { data: jus }, { data: profs }, { data: soldes }] =
+        await Promise.all([
+          supabase.from("demandes").select("*").order("created_at", { ascending: false }),
+          supabase
+            .from("justificatifs_maladie")
+            .select("*")
+            .order("created_at", { ascending: false }),
+          supabase.from("profiles").select("id,nom,prenom,email,photo_url,poste"),
+          supabase.from("solde_conges").select("user_id,solde_actuel"),
+        ]);
       if (error) throw error;
-      const map = new Map((profs ?? []).map((p) => [p.id, p]));
-      return (rows ?? []).map((d) => ({ ...d, profile: map.get(d.user_id) }));
+      const profils = new Map((profs ?? []).map((p) => [p.id, p]));
+      const toutes: DemandeAdmin[] = [
+        ...(dem ?? []).map((d) => ({
+          ...d,
+          kind: "demande" as const,
+          profile: profils.get(d.user_id),
+        })),
+        ...(jus ?? []).map((j) => ({
+          ...j,
+          kind: "justificatif" as const,
+          profile: profils.get(j.user_id),
+        })),
+      ] as DemandeAdmin[];
+      toutes.sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+      return {
+        toutes,
+        noms: new Map((profs ?? []).map((p) => [p.id, displayName(p as any)])),
+        soldes: new Map((soldes ?? []).map((s: any) => [s.user_id, Number(s.solde_actuel ?? 0)])),
+      };
     },
   });
 
-  const { data: justifs = [], isLoading: loadingJ } = useQuery({
-    queryKey: ["admin-justifs"],
-    queryFn: async () => {
-      const [{ data: rows, error }, { data: profs }] = await Promise.all([
-        supabase.from("justificatifs_maladie").select("*").order("created_at", { ascending: false }),
-        supabase.from("profiles").select("id,nom,prenom,email,telephone"),
-      ]);
-      if (error) throw error;
-      const map = new Map((profs ?? []).map((p) => [p.id, p]));
-      return (rows ?? []).map((j) => ({ ...j, profile: map.get(j.user_id) }));
-    },
-  });
+  const toutes = data?.toutes ?? [];
+  const filtreType = (d: DemandeAdmin) =>
+    type === "tous" || (type === "justificatif" ? d.kind === "justificatif" : d.type === type);
+  const enAttente = toutes
+    .filter((d) => d.statut === "en_attente")
+    .sort((a, b) => (a.created_at < b.created_at ? -1 : 1));
+  const historique = toutes.filter((d) => d.statut !== "en_attente");
+  const liste = (onglet === "a_traiter" ? enAttente : historique).filter(filtreType);
 
-  // CHANGEMENT #5: Fonction pour envoyer une notification WhatsApp
-  const sendWhatsAppNotification = async (employe: any, demande: any, type: string) => {
-    try {
-      // Construire le message
-      const nomEmploye = employe ? displayName(employe) : "Employé";
-      const typeDemande = DEMANDE_TYPE_LABELS[demande.type] || demande.type;
-      
-      let message = "";
-      if (demande.type === "sortie_anticipee") {
-        message = `${nomEmploye} a demandé une sortie anticipée le ${formatDateFR(demande.date_debut)} à ${demande.heure_sortie?.slice(0, 5) || "---"}`;
-        if (demande.heure_retour) {
-          message += ` avec retour prévu à ${demande.heure_retour.slice(0, 5)}`;
-        }
-      } else if (demande.type === "avance") {
-        message = `${nomEmploye} a demandé une avance de ${demande.montant || "0"}  `;
-      } else if (demande.type === "conge_annuel") {
-        message = `${nomEmploye} a demandé un congé du ${formatDateFR(demande.date_debut)} au ${formatDateFR(demande.date_fin)}`;
-      } else if (demande.type === "absence_exceptionnelle") {
-        message = `${nomEmploye} a demandé une absence exceptionnelle le ${formatDateFR(demande.date_debut)}`;
-      } else {
-        message = `${nomEmploye} a soumis une demande de ${typeDemande}`;
-      }
+  // Absences approuvées à venir (30 jours)
+  const aVenir = useMemo(() => {
+    const dans30 = toISODate(new Date(Date.now() + 30 * 86400_000));
+    return toutes
+      .filter(
+        (d) =>
+          d.kind === "demande" &&
+          d.statut === "approuve" &&
+          ["conge_annuel", "absence_exceptionnelle"].includes(d.type ?? "") &&
+          (d.date_fin ?? "") >= today &&
+          (d.date_debut ?? "") <= dans30,
+      )
+      .sort((a, b) => ((a.date_debut ?? "") < (b.date_debut ?? "") ? -1 : 1));
+  }, [toutes, today]);
 
-      // Ajouter le motif si présent
-      if (demande.motif) {
-        message += `\nMotif : ${demande.motif}`;
-      }
-
-      // Récupérer le numéro de téléphone de l'admin
-      const { data: adminProfile } = await supabase
-        .from("profiles")
-        .select("telephone")
-        .eq("id", (await fetchCurrentUser())?.id)
-        .single();
-
-      if (!adminProfile?.telephone) {
-        console.warn("Aucun numéro de téléphone configuré pour l'admin");
-        return false;
-      }
-
-      // Appeler l'API WhatsApp (à implémenter selon votre fournisseur)
-      // Exemple avec Twilio ou autre service
-      const response = await fetch("/api/whatsapp/send", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          to: adminProfile.telephone,
-          message: message,
-        }),
-      });
-
-      if (!response.ok) {
-        console.error("Erreur envoi WhatsApp:", await response.text());
-        return false;
-      }
-
-      return true;
-    } catch (error) {
-      console.error("Erreur envoi WhatsApp:", error);
-      return false;
-    }
-  };
-
-  const traiterD = async (id: string, approuve: boolean, com: string, demande: any) => {
-    const fn = approuve ? "approuver_demande" : "refuser_demande";
-    const { error } = await supabase.rpc(fn, { _demande_id: id, _commentaire: com || undefined });
-    if (error) return toast.error(error.message);
-    
-    toast.success(approuve ? "Demande approuvée" : "Demande refusée");
-    
-    // CHANGEMENT #5: Envoyer notification WhatsApp quand une demande est soumise
-    // Ici on envoie pour toute nouvelle demande (création)
-    qc.invalidateQueries();
-  };
-
-  // CHANGEMENT #5: Fonction pour notifier lors de la création d'une demande
-  const notifyNewDemande = async (demande: any) => {
-    const employe = demande.profile;
-    if (!employe) return;
-    
-    await sendWhatsAppNotification(employe, demande, "creation");
-  };
-
-  const traiterJ = async (id: string, approuve: boolean, com: string) => {
-    const { error } = await supabase.rpc("traiter_justificatif", { _justif_id: id, _approuve: approuve, _commentaire: com || undefined });
-    if (error) return toast.error(error.message);
-    toast.success("Justificatif traité");
-    qc.invalidateQueries();
-  };
-
-  const pendingD = demandes.filter((d) => d.statut === "en_attente");
-  const traitees = demandes.filter((d) => d.statut !== "en_attente");
-  const pendingJ = justifs.filter((j) => j.statut === "en_attente");
-  const traiteesJ = justifs.filter((j) => j.statut !== "en_attente");
+  const compteType = (k: string) =>
+    (onglet === "a_traiter" ? enAttente : historique).filter(
+      (d) => k === "tous" || (k === "justificatif" ? d.kind === "justificatif" : d.type === k),
+    ).length;
 
   return (
-    <div className="space-y-6 max-w-6xl">
-      <div>
-        <h1 className="text-2xl md:text-3xl font-semibold">Demandes des employés</h1>
-        <p className="text-muted-foreground">Congés, sorties, absences et justificatifs maladie</p>
-      </div>
+    <div className="space-y-5">
+      <PageHeader
+        title="Demandes"
+        description="Congés, sorties, absences, avances et justificatifs. Les plus anciennes en premier."
+      />
 
-      <Card>
-        <CardHeader>
-          <CardTitle>En attente ({pendingD.length + pendingJ.length})</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          {(loadingD || loadingJ) && <p className="text-center text-muted-foreground py-6">Chargement…</p>}
-          {!loadingD && !loadingJ && pendingD.length === 0 && pendingJ.length === 0 && (
-            <p className="text-center text-muted-foreground py-6">Aucune demande en attente 🎉</p>
-          )}
-          {pendingD.map((d) => (
-            <DemandeRow key={d.id} d={d} onTraiter={(app, com) => traiterD(d.id, app, com, d)} />
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="inline-flex rounded-full border bg-card p-1" role="tablist">
+          {(
+            [
+              ["a_traiter", `À traiter`, enAttente.length],
+              ["historique", "Historique", historique.length],
+            ] as const
+          ).map(([k, l, n]) => (
+            <button
+              key={k}
+              role="tab"
+              aria-selected={onglet === k}
+              onClick={() => setOnglet(k)}
+              className={cn(
+                "rounded-full px-4 py-1.5 text-sm font-medium transition-colors",
+                onglet === k ? "bg-navy text-white" : "text-muted-foreground hover:text-navy",
+              )}
+            >
+              {l}
+              <span className={cn("ml-1.5 tabular", onglet === k ? "text-gold" : "")}>{n}</span>
+            </button>
           ))}
-          {pendingJ.map((j) => (
-            <JustifRow key={j.id} j={j} onTraiter={(app, com) => traiterJ(j.id, app, com)} />
-          ))}
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader><CardTitle>Historique</CardTitle></CardHeader>
-        <CardContent className="space-y-2">
-          {[...traitees.map((d) => ({ kind: "d", ...d })), ...traiteesJ.map((j) => ({ kind: "j", ...j }))]
-            .sort((a, b) => (a.created_at < b.created_at ? 1 : -1))
-            .slice(0, 30)
-            .map((r: any) => (
-              <div key={r.id} className="p-3 rounded border flex flex-wrap items-center justify-between gap-2 text-sm">
-                <div>
-                  <b>{r.profile ? displayName(r.profile) : "Employé"}</b> — {r.kind === "d" ? DEMANDE_TYPE_LABELS[r.type] : "Justificatif maladie"} — {formatDateFR(r.date_debut ?? r.date_concernee)}
-                  {r.commentaire_admin && (
-                    <div className="text-xs text-muted-foreground italic mt-1">Réponse : {r.commentaire_admin}</div>
-                  )}
-                </div>
-                <Badge className={r.statut === "approuve" ? "statut-present border" : "statut-absent border"}>
-                  {r.statut === "approuve" ? "Approuvée" : "Refusée"}
-                </Badge>
-              </div>
-            ))}
-          {traitees.length === 0 && traiteesJ.length === 0 && (
-            <p className="text-center text-muted-foreground py-6">Aucune demande traitée pour le moment.</p>
-          )}
-        </CardContent>
-      </Card>
-    </div>
-  );
-}
-
-function DemandeRow({ d, onTraiter }: { d: any; onTraiter: (approuve: boolean, com: string) => void }) {
-  return (
-    <div className="p-4 rounded-md border-2 border-primary/20 bg-primary/5 space-y-2">
-      <div className="flex items-center justify-between flex-wrap gap-2">
-        <div className="min-w-0">
-          <div className="font-medium">{d.profile ? displayName(d.profile) : "Employé"} — {DEMANDE_TYPE_LABELS[d.type]}</div>
-          <div className="text-sm text-muted-foreground">
-            {formatDateFR(d.date_debut)}{d.date_debut !== d.date_fin ? ` → ${formatDateFR(d.date_fin)}` : ""}
-            {d.heure_sortie ? ` — sortie ${d.heure_sortie.slice(0, 5)}` : ""}
-            {/* CHANGEMENT #1: Affichage de l'heure de retour */}
-            {d.heure_retour ? ` — retour ${d.heure_retour.slice(0, 5)}` : ""}
-            {/* CHANGEMENT #2: Affichage du montant pour les avances */}
-            {d.montant ? ` — ${d.montant}  ` : ""}
-          </div>
-          {d.motif && <div className="text-sm mt-1"><b>Motif :</b> {d.motif}</div>}
         </div>
-        <ActionsButtons onTraiter={onTraiter} />
+        <div className="flex gap-1.5 overflow-x-auto no-scrollbar">
+          {TYPES.map((t) => {
+            const n = compteType(t.key);
+            if (t.key !== "tous" && n === 0) return null;
+            return (
+              <button
+                key={t.key}
+                onClick={() => setType(t.key)}
+                className={cn(
+                  "shrink-0 rounded-full border px-3 py-1 text-sm transition-colors",
+                  type === t.key
+                    ? "border-navy bg-navy/5 text-navy font-medium"
+                    : "bg-card text-muted-foreground hover:text-navy",
+                )}
+              >
+                {t.label}
+              </button>
+            );
+          })}
+        </div>
       </div>
-    </div>
-  );
-}
 
-function JustifRow({ j, onTraiter }: { j: any; onTraiter: (approuve: boolean, com: string) => void }) {
-  const { data: url } = useQuery({
-    queryKey: ["signed-justif-admin", j.image_url],
-    queryFn: async () => j.image_url ? (await supabase.storage.from("justificatifs-maladie").createSignedUrl(j.image_url, 3600)).data?.signedUrl : null,
-  });
-  return (
-    <div className="p-4 rounded-md border-2 border-info/20 bg-info/5 space-y-2">
-      <div className="flex items-start justify-between flex-wrap gap-2">
-        <div className="flex gap-3 min-w-0">
-          {url ? (
-            <a href={url} target="_blank" rel="noopener"><img src={url} className="w-20 h-20 object-cover rounded" alt="justificatif" /></a>
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px] lg:items-start">
+        <div className="min-w-0 space-y-3">
+          {isLoading ? (
+            <RowsSkeleton rows={3} />
+          ) : liste.length === 0 ? (
+            <Panel>
+              <EmptyState
+                icon={Inbox}
+                title={onglet === "a_traiter" ? "Rien à traiter" : "Aucune demande traitée"}
+              >
+                {onglet === "a_traiter"
+                  ? "Toutes les demandes ont reçu une réponse."
+                  : "Les demandes traitées apparaîtront ici."}
+              </EmptyState>
+            </Panel>
+          ) : onglet === "a_traiter" ? (
+            liste.map((d) => (
+              <DemandeCard
+                key={d.id}
+                d={d}
+                solde={d.type === "conge_annuel" ? (data?.soldes.get(d.user_id) ?? 0) : null}
+                autresAbsents={data ? autresAbsentsSur(d, toutes, data.noms) : []}
+              />
+            ))
           ) : (
-            <div className="w-20 h-20 bg-muted rounded flex items-center justify-center"><FileText className="w-6 h-6 text-muted-foreground" /></div>
+            <Panel bodyClassName="p-0 sm:p-0">
+              <ul className="divide-y">
+                {liste.slice(0, 80).map((d) => (
+                  <li key={d.id} className="flex items-start gap-3 px-4 py-3">
+                    <UserAvatar user={d.profile} size="sm" />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-x-2">
+                        <span className="font-medium text-navy">
+                          {d.profile ? displayName(d.profile as any) : "Employé"}
+                        </span>
+                        <span className="text-sm text-muted-foreground">{libelleDemande(d)}</span>
+                      </div>
+                      <div className="text-sm text-navy/85">{resumeDemande(d)}</div>
+                      {d.commentaire_admin && (
+                        <div className="mt-0.5 text-xs text-muted-foreground">
+                          Réponse : {d.commentaire_admin}
+                        </div>
+                      )}
+                    </div>
+                    <StatusPill statut={d.statut} />
+                  </li>
+                ))}
+              </ul>
+            </Panel>
           )}
-          <div>
-            <div className="font-medium">{j.profile ? displayName(j.profile) : "Employé"} — Justificatif maladie</div>
-            <div className="text-sm text-muted-foreground">Date : {formatDateFR(j.date_concernee)}</div>
-            {/* CHANGEMENT #3: Affichage du motif */}
-            {j.motif && <div className="text-sm mt-1"><b>Motif :</b> {j.motif}</div>}
-          </div>
         </div>
-        <ActionsButtons onTraiter={onTraiter} />
+
+        <Panel title="Absences à venir" description="Congés approuvés sur les 30 prochains jours.">
+          {aVenir.length === 0 ? (
+            <EmptyState icon={CalendarCheck2} title="Personne d'absent prévu" />
+          ) : (
+            <ul className="space-y-3">
+              {aVenir.map((d) => {
+                const enCours = (d.date_debut ?? "") <= today;
+                const n = joursOuvres(d.date_debut, d.date_fin);
+                return (
+                  <li key={d.id} className="flex items-center gap-3">
+                    <div
+                      className={cn(
+                        "w-12 shrink-0 rounded-lg py-1 text-center",
+                        enCours ? "bg-conge text-white" : "bg-conge/10 text-conge",
+                      )}
+                    >
+                      <div className="text-[10px] leading-none">
+                        {new Date(`${d.date_debut}T12:00:00`).toLocaleDateString("fr-FR", {
+                          month: "short",
+                        })}
+                      </div>
+                      <div className="text-base font-semibold leading-tight tabular">
+                        {Number(d.date_debut?.slice(8))}
+                      </div>
+                    </div>
+                    <div className="min-w-0">
+                      <div className="truncate text-sm font-medium text-navy">
+                        {d.profile ? displayName(d.profile as any) : "Employé"}
+                      </div>
+                      <div className="text-xs text-muted-foreground">
+                        {enCours ? "En congé jusqu'au " : "Jusqu'au "}
+                        {majuscule(
+                          new Date(`${d.date_fin}T12:00:00`).toLocaleDateString("fr-FR", {
+                            weekday: "short",
+                            day: "numeric",
+                            month: "short",
+                          }),
+                        )}
+                        {n ? `, ${n} j` : ""}
+                      </div>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </Panel>
       </div>
-    </div>
-  );
-}
-
-function ActionsButtons({ onTraiter }: { onTraiter: (approuve: boolean, com: string) => void }) {
-  const [openA, setOpenA] = useState(false);
-  const [openR, setOpenR] = useState(false);
-  const [comA, setComA] = useState("");
-  const [comR, setComR] = useState("");
-  return (
-    <div className="flex gap-2 shrink-0">
-      <Dialog open={openA} onOpenChange={setOpenA}>
-        <DialogTrigger asChild>
-          <Button size="sm"><Check className="w-4 h-4 mr-1" />Approuver</Button>
-        </DialogTrigger>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Approuver la demande</DialogTitle>
-            <DialogDescription>Ajoutez un commentaire (optionnel) qui sera envoyé à l'employé.</DialogDescription>
-          </DialogHeader>
-          <Textarea placeholder="Commentaire d'approbation (optionnel)…" value={comA} onChange={(e) => setComA(e.target.value)} />
-          <DialogFooter>
-            <Button onClick={() => { onTraiter(true, comA); setOpenA(false); setComA(""); }}>Confirmer l'approbation</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog open={openR} onOpenChange={setOpenR}>
-        <DialogTrigger asChild>
-          <Button size="sm" variant="outline"><X className="w-4 h-4 mr-1" />Refuser</Button>
-        </DialogTrigger>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Refuser la demande</DialogTitle>
-            <DialogDescription>Merci d'indiquer le motif du refus, il sera transmis à l'employé.</DialogDescription>
-          </DialogHeader>
-          <Textarea placeholder="Motif du refus (requis)…" value={comR} onChange={(e) => setComR(e.target.value)} required />
-          <DialogFooter>
-            <Button variant="destructive" disabled={!comR.trim()} onClick={() => { onTraiter(false, comR); setOpenR(false); setComR(""); }}>
-              Confirmer le refus
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </div>
   );
 }

@@ -29,7 +29,13 @@ import {
   Timer
 } from "lucide-react";
 import { toast } from "sonner";
-import { formatDateFR, DEMANDE_TYPE_LABELS, DEMANDE_STATUT_LABELS, toISODate, formatMinutesEnHeures } from "@/lib/format";
+import { formatDateFR, DEMANDE_TYPE_LABELS, DEMANDE_STATUT_LABELS, toISODate } from "@/lib/format";
+import { HeuresSupEmploye } from "@/components/HeuresSupEmploye";
+import { EmployeeCalendar } from "@/components/EmployeeCalendar";
+import { estAbsentSansPointage, estRetard, premiersPointages } from "@/lib/journee";
+import { PageHeader, UserAvatar } from "@/components/v2/ui";
+import { Skeleton } from "@/components/ui/skeleton";
+import { cn } from "@/lib/utils";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 
@@ -67,48 +73,13 @@ function statutLabelFor(statut: string): string {
   if (statut === "present") return "Présent";
   if (statut === "retard") return "Retard";
   if (statut === "absent") return "Absent";
-  if (statut === "absent_justifie") return "Absent justifié";
+  if (statut === "absent_justifie") return "Absent";
   if (statut === "conge") return "Congé";
   return statut || "—";
 }
 
-// ---- helper: "HH:MM" -> hours as a decimal, handling an end time past
-// midnight; returns 0 if either bound is missing ----
-function diffHeures(start: string | null | undefined, end: string | null | undefined): number {
-  if (!start || !end) return 0;
-  const [h1, m1] = start.split(":").map(Number);
-  const [h2, m2] = end.split(":").map(Number);
-  if ([h1, m1, h2, m2].some((n) => Number.isNaN(n))) return 0;
-  let mins = (h2 * 60 + m2) - (h1 * 60 + m1);
-  if (mins < 0) mins += 24 * 60;
-  return mins / 60;
-}
 
-// ---- helper: net hours worked for a day record (arrivée → sortie, minus pause) ----
-function workedHoursForRow(r: any): number {
-  let total = diffHeures(r.heure_pointage, r.heure_sortie);
-  if (r.heure_debut_pause && r.heure_fin_pause) {
-    total -= diffHeures(r.heure_debut_pause, r.heure_fin_pause);
-  }
-  return Math.max(total, 0);
-}
 
-// ---- helper: build one PDF table row from a day record ----
-function buildPdfRow(r: any): any[] {
-  const statutDisplay = r.isRestDayWorked ? "Repos travaillé (à payer x2)" : statutLabelFor(r.statut);
-  const retardDisplay = r.isRestDayWorked ? "—" : (r.retard_minutes ? formatMinutesEnHeures(r.retard_minutes) : "—");
-
-  return [
-    formatDateFR(r.date, "numeric"),
-    r.heure_pointage ?? "—",
-    r.heure_debut_pause ?? "—",
-    r.heure_fin_pause ?? "—",
-    r.heure_sortie ?? "—",
-    statutDisplay,
-    retardDisplay,
-    r.taches_realisees ?? "",
-  ];
-}
 
 // ---- helper: split a list of day records into chronological month buckets ----
 function groupByMonth(days: any[]): { key: string; label: string; rows: any[] }[] {
@@ -127,43 +98,36 @@ function groupByMonth(days: any[]): { key: string; label: string; rows: any[] }[
     });
 }
 
-// ---- helper: tally summary counts/totals for a list of day records ----
-function computeSummary(days: any[]) {
-  let summaryPresent = 0, summaryRetard = 0, summaryAbsent = 0, summaryJustifie = 0, summaryConge = 0, summaryFerie = 0;
-  let totalRetardMinutes = 0, totalTempsSup = 0;
-  let summaryReposTravaille = 0, totalHeuresReposTravaille = 0;
-
-  days.forEach((r: any) => {
-    if (r.isRestDayWorked) {
-      // Worked Saturday/Sunday: tallied separately, not as regular presence
-      // and not folded into "Temps sup." — it's flagged to be paid double later.
-      summaryReposTravaille++;
-      totalHeuresReposTravaille += workedHoursForRow(r);
-      return;
-    }
-
-    if (r.statut === "present") summaryPresent++;
-    else if (r.statut === "retard") summaryRetard++;
-    else if (r.statut === "absent") summaryAbsent++;
-    else if (r.statut === "absent_justifie") summaryJustifie++;
-    else if (r.statut === "conge") summaryConge++;
-    else if (r.statut === "ferie") summaryFerie++;
-
-    if (r.retard_minutes) totalRetardMinutes += r.retard_minutes;
-    if (r.temps_supplementaire) totalTempsSup += r.temps_supplementaire;
-  });
-
-  return {
-    summaryPresent, summaryRetard, summaryAbsent, summaryJustifie, summaryConge, summaryFerie,
-    totalRetardMinutes, totalTempsSup, summaryReposTravaille, totalHeuresReposTravaille,
-  };
-}
 
 // ---- helper: render one employee's presence report into an existing jsPDF doc ----
-// One table per calendar month (so long periods stay readable), followed by a
-// dedicated summary page. The "Tâches réalisées" column is sized to fill all
-// remaining page width with symmetric left/right padding, so long task notes
-// wrap onto extra lines within the same row instead of being cut off.
+// One page per month. Inside each month, days are grouped by week
+// (Semaine 1, 2, 3… with their dates), each day shows the time added (+)
+// or deducted (-) from the overtime balance, with a total per week and per
+// month. Times are shown as HH:MM. No summary page at the end.
+const JOURS_COURTS = ["dim", "lun", "mar", "mer", "jeu", "ven", "sam"];
+const NAVY_RGB: [number, number, number] = [27, 42, 74];
+
+function hhmm(t: string | null | undefined): string {
+  return t ? t.slice(0, 5) : "—";
+}
+function jourCourt(iso: string): string {
+  const d = new Date(iso + "T00:00:00");
+  return `${JOURS_COURTS[d.getDay()]} ${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
+}
+function soldeSigne(min: number): string {
+  const a = Math.abs(Math.round(min));
+  const txt = `${String(Math.floor(a / 60)).padStart(2, "0")}:${String(a % 60).padStart(2, "0")}`;
+  return min > 0 ? `+${txt}` : min < 0 ? `-${txt}` : txt;
+}
+function lundiDe(iso: string): Date {
+  const d = new Date(iso + "T00:00:00");
+  d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+  return d;
+}
+function ddmm(d: Date): string {
+  return `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
+
 function addEmployeePresenceReport(
   doc: jsPDF,
   title: string,
@@ -174,227 +138,158 @@ function addEmployeePresenceReport(
   const pageWidth = doc.internal.pageSize.getWidth();
   const marginLeft = 10;
   const marginRight = 10;
-  const fixedColsWidth = 20 + 16 + 16 + 16 + 16 + 22 + 16; // Date, Arrivée, Début pause, Fin pause, Sortie, Statut, Retard
-  const tachesWidth = pageWidth - marginLeft - marginRight - fixedColsWidth;
+  const widths = [22, 15, 27, 26, 30, 15, 20]; // Jour, Arrivée, Pause, Sortie, Statut, Retard, Temps
+  const tachesWidth = pageWidth - marginLeft - marginRight - widths.reduce((t, w) => t + w, 0);
+  const NB_COL = 8;
+  const aujourdhui = new Date().toISOString().slice(0, 10);
 
   const months = groupByMonth(days);
 
   months.forEach((month, idx) => {
     if (!isFirstSectionInDoc || idx > 0) doc.addPage();
 
-    doc.setFontSize(16);
-    doc.text(title, pageWidth / 2, 15, { align: "center" });
+    doc.setTextColor(...NAVY_RGB);
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(15);
+    doc.text(title, pageWidth / 2, 14, { align: "center" });
+    doc.setFont("helvetica", "normal");
     doc.setFontSize(10);
-    doc.text(subtitle, pageWidth / 2, 22, { align: "center" });
+    doc.setTextColor(90, 90, 90);
+    doc.text(subtitle, pageWidth / 2, 20, { align: "center" });
+    doc.setFont("helvetica", "bold");
     doc.setFontSize(12);
-    doc.text(month.label, pageWidth / 2, 29, { align: "center" });
+    doc.setTextColor(...NAVY_RGB);
+    doc.text(month.label, pageWidth / 2, 28, { align: "center" });
 
-    autoTable(doc, {
-      head: [["Date", "Arrivée", "Début pause", "Fin pause", "Sortie", "Statut", "Retard", "Tâches réalisées"]],
-      body: month.rows.map(buildPdfRow),
-      startY: 34,
-      margin: { left: marginLeft, right: marginRight },
-      styles: { fontSize: 8, cellPadding: 2, overflow: "linebreak", valign: "top" },
-      headStyles: { fillColor: [41, 128, 185], fontSize: 9, fontStyle: "bold" },
-      columnStyles: {
-        0: { cellWidth: 20 },
-        1: { cellWidth: 16 },
-        2: { cellWidth: 16 },
-        3: { cellWidth: 16 },
-        4: { cellWidth: 16 },
-        5: { cellWidth: 22 },
-        6: { cellWidth: 16 },
-        7: { cellWidth: tachesWidth, overflow: "linebreak" },
-      },
-      didParseCell: (data) => {
-        // Highlight worked rest days (Saturday/Sunday) in the Statut column
-        if (data.section === "body" && data.column.index === 5) {
-          const row = month.rows[data.row.index];
-          if (row?.isRestDayWorked) {
+    // Weeks of the month (Monday → Sunday), numbered 1, 2, 3…
+    const semaines = new Map<string, any[]>();
+    month.rows.forEach((r: any) => {
+      const k = toISODate(lundiDe(r.date));
+      if (!semaines.has(k)) semaines.set(k, []);
+      semaines.get(k)!.push(r);
+    });
+    const [annee, mois] = month.key.split("-").map(Number);
+    const premier = new Date(annee, mois - 1, 1);
+    const dernier = new Date(annee, mois, 0);
+
+    type Kind = "semaine" | "jour" | "total_semaine" | "total_mois";
+    type Bloc = { body: any[]; kinds: { kind: Kind; minutes?: number | null }[] };
+    const blocs: Bloc[] = [];
+    let totalMois = 0;
+
+    [...semaines.entries()]
+      .sort(([x], [y]) => x.localeCompare(y))
+      .forEach(([lundiIso, rows], i) => {
+        const bloc: Bloc = { body: [], kinds: [] };
+        const lundi = new Date(lundiIso + "T00:00:00");
+        const dimanche = new Date(lundi);
+        dimanche.setDate(dimanche.getDate() + 6);
+        const du = lundi < premier ? premier : lundi;
+        const au = dimanche > dernier ? dernier : dimanche;
+        bloc.body.push([{ content: `Semaine ${i + 1}  ·  du ${ddmm(du)} au ${ddmm(au)}`, colSpan: NB_COL }]);
+        bloc.kinds.push({ kind: "semaine" });
+
+        let totalSemaine = 0;
+        rows.forEach((r: any) => {
+          const sortieAuto = !r.heure_sortie || r.heure_sortie === "22:00:00";
+          const sortie = r.heure_pointage
+            ? sortieAuto
+              ? r.date < aujourdhui ? "non pointée" : "—"
+              : hhmm(r.heure_sortie)
+            : "—";
+          const pause =
+            r.heure_debut_pause || r.heure_fin_pause
+              ? `${hhmm(r.heure_debut_pause)} - ${hhmm(r.heure_fin_pause)}`
+              : r.heure_pointage ? "non pointée" : "—";
+          const statut = r.isRestDayWorked ? "Samedi / repos (x2)" : statutLabelFor(r.statut);
+          const retard = !r.isRestDayWorked && r.retard_minutes ? `${r.retard_minutes} min` : "—";
+          let temps = "—";
+          let minutes: number | null = null;
+          if (r.isRestDayWorked) {
+            temps = "journée x2";
+          } else if (r.bilan_jour_minutes !== null && r.bilan_jour_minutes !== undefined && r.heure_pointage) {
+            const m: number = r.bilan_jour_minutes;
+            minutes = m;
+            temps = soldeSigne(m);
+            totalSemaine += m;
+          }
+          bloc.body.push([jourCourt(r.date), hhmm(r.heure_pointage), pause, sortie, statut, retard, temps, r.taches_realisees ?? ""]);
+          bloc.kinds.push({ kind: "jour", minutes });
+        });
+
+        bloc.body.push([{ content: `Total semaine ${i + 1}`, colSpan: 6 }, soldeSigne(totalSemaine), ""]);
+        bloc.kinds.push({ kind: "total_semaine", minutes: totalSemaine });
+        totalMois += totalSemaine;
+        blocs.push(bloc);
+      });
+    blocs.push({
+      body: [[{ content: `Total ${month.label}`, colSpan: 6 }, soldeSigne(totalMois), ""]],
+      kinds: [{ kind: "total_mois", minutes: totalMois }],
+    });
+
+    const pageH = doc.internal.pageSize.getHeight();
+    const ROW_H = 6.2; // approximate height of one row at this font size
+    let y = 33;
+    let headDrawnOnPage = false;
+
+    blocs.forEach((bloc) => {
+      // Keep a whole week on one page when it fits; otherwise at least its title + 2 days
+      const besoin = Math.min(bloc.body.length, 3) * ROW_H + (headDrawnOnPage ? 0 : 7);
+      const entier = bloc.body.length * ROW_H + (headDrawnOnPage ? 0 : 7);
+      const reste = pageH - 12 - y;
+      if (reste < besoin || (entier <= pageH - 45 && reste < entier)) {
+        doc.addPage();
+        y = 12;
+        headDrawnOnPage = false;
+      }
+      autoTable(doc, {
+        head: [["Jour", "Arrivée", "Pause", "Sortie", "Statut", "Retard", "Temps +/-", "Tâches réalisées"]],
+        showHead: headDrawnOnPage ? "never" : "everyPage",
+        body: bloc.body,
+        startY: y,
+        rowPageBreak: "avoid",
+        margin: { left: marginLeft, right: marginRight, bottom: 12, top: 12 },
+        styles: { fontSize: 8, cellPadding: 1.8, overflow: "linebreak", valign: "middle", lineColor: [225, 225, 225], lineWidth: 0.1 },
+        headStyles: { fillColor: NAVY_RGB, textColor: 255, fontSize: 8.5, fontStyle: "bold" },
+        columnStyles: {
+          0: { cellWidth: widths[0] },
+          1: { cellWidth: widths[1], halign: "center" },
+          2: { cellWidth: widths[2], halign: "center" },
+          3: { cellWidth: widths[3], halign: "center" },
+          4: { cellWidth: widths[4] },
+          5: { cellWidth: widths[5], halign: "center" },
+          6: { cellWidth: widths[6], halign: "right", fontStyle: "bold" },
+          7: { cellWidth: tachesWidth, overflow: "linebreak", valign: "top" },
+        },
+        didParseCell: (data) => {
+          if (data.section !== "body") return;
+          const k = bloc.kinds[data.row.index];
+          if (!k) return;
+          if (k.kind === "semaine") {
+            data.cell.styles.fillColor = [244, 239, 228];
+            data.cell.styles.textColor = NAVY_RGB;
+            data.cell.styles.fontStyle = "bold";
+          } else if (k.kind === "total_semaine" || k.kind === "total_mois") {
+            data.cell.styles.fontStyle = "bold";
+            data.cell.styles.fillColor = k.kind === "total_mois" ? [228, 232, 240] : [248, 248, 248];
+            if (data.column.index === 0) data.cell.styles.halign = "right";
+          }
+          if (data.column.index === 6 && k.minutes !== undefined && k.minutes !== null) {
+            if (k.minutes > 0) data.cell.styles.textColor = [22, 120, 60];
+            else if (k.minutes < 0) data.cell.styles.textColor = [185, 40, 40];
+          }
+          if (k.kind === "jour" && data.column.index === 4 && String(data.cell.raw ?? "").startsWith("Samedi")) {
             data.cell.styles.textColor = [176, 90, 20];
             data.cell.styles.fontStyle = "bold";
           }
-        }
-      },
+        },
+      });
+      headDrawnOnPage = true;
+      y = (doc as any).lastAutoTable.finalY;
     });
   });
-
-  // Dedicated recap page for the whole period
-  doc.addPage();
-  const s = computeSummary(days);
-
-  doc.setFontSize(16);
-  doc.text(title, pageWidth / 2, 15, { align: "center" });
-  doc.setFontSize(10);
-  doc.text(subtitle, pageWidth / 2, 22, { align: "center" });
-  doc.setFontSize(12);
-  doc.text("Résumé de la période", pageWidth / 2, 32, { align: "center" });
-
-  const summaryData = [
-    ["Présents", s.summaryPresent.toString()],
-    ["Retards", `${s.summaryRetard} (${formatMinutesEnHeures(s.totalRetardMinutes)})`],
-    ["Absents", s.summaryAbsent.toString()],
-    ["Justifiés", s.summaryJustifie.toString()],
-    ["Congés", s.summaryConge.toString()],
-    ["Fériés", s.summaryFerie.toString()],
-    ["Temps sup.", `${s.totalTempsSup.toFixed(1)}h`],
-    ["Repos travaillés (à payer x2)", `${s.summaryReposTravaille} jour(s) — ${s.totalHeuresReposTravaille.toFixed(1)}h`],
-  ];
-
-  autoTable(doc, {
-    body: summaryData,
-    startY: 40,
-    styles: { fontSize: 9, cellPadding: 3 },
-    columnStyles: {
-      0: { cellWidth: 55, fontStyle: 'bold' },
-      1: { cellWidth: 45 },
-    },
-    tableWidth: 100,
-    margin: { left: (pageWidth - 100) / 2 },
-  });
 }
 
-// ---- helper: export a single employee's full presence report as PDF ----
-async function exportSingleEmployeePDF(employee: any) {
-  // Fetch all data needed
-  const [pointagesResult, demandesResult, feriesResult] = await Promise.all([
-    supabase
-      .from("pointages")
-      .select("date,heure_pointage,heure_sortie,heure_debut_pause,heure_fin_pause,statut,retard_minutes,taches_realisees,user_id,temps_supplementaire")
-      .eq("user_id", employee.id)
-      .order("date", { ascending: true })
-      .limit(10000),
-    supabase
-      .from("demandes")
-      .select("date_debut,date_fin,statut,type")
-      .eq("user_id", employee.id)
-      .eq("type", "conge_annuel")
-      .eq("statut", "approuve"),
-    supabase
-      .from("jours_feries")
-      .select("date,recurrent")
-  ]);
-
-  const pointages = pointagesResult.data ?? [];
-  const conges = demandesResult.data ?? [];
-  const feries = feriesResult.data ?? [];
-
-  // Determine date range
-  const today = new Date();
-  const debut = new Date(today.getFullYear(), today.getMonth() - 1, 1);
-  const fin = new Date(today.getFullYear(), today.getMonth() + 1, 0);
-  
-  // Build map of pointages by date
-  const pointagesByDate = new Map();
-  pointages.forEach((p: any) => {
-    pointagesByDate.set(p.date, p);
-  });
-
-  // Build set of dates that are in approved congé
-  const congeDates = new Set();
-  conges.forEach((c: any) => {
-    const start = new Date(c.date_debut);
-    const end = new Date(c.date_fin);
-    const current = new Date(start);
-    while (current <= end) {
-      const dateStr = toISODate(current);
-      congeDates.add(dateStr);
-      current.setDate(current.getDate() + 1);
-    }
-  });
-
-  // Build set of holiday dates
-  const ferieDates = new Set();
-  feries.forEach((f: any) => {
-    const dateStr = f.date;
-    ferieDates.add(dateStr);
-  });
-
-  // Generate all days in period: Mon-Fri are always included (present or
-  // absent), Sat/Sun are only included when the employee actually worked
-  // that day (clocked in) — flagged as a worked rest day rather than
-  // regular overtime.
-  const allDays: any[] = [];
-  const current = new Date(debut);
-  while (current <= fin) {
-    const dateStr = toISODate(current);
-    const isWeekend = current.getDay() === 0 || current.getDay() === 6;
-    const pointage = pointagesByDate.get(dateStr);
-
-    if (!isWeekend) {
-      let statut = "absent";
-      let heure_pointage = null;
-      let heure_sortie = null;
-      let heure_debut_pause = null;
-      let heure_fin_pause = null;
-      let retard_minutes = null;
-      let taches_realisees = null;
-      let temps_supplementaire = null;
-
-      if (pointage) {
-        // Use actual pointage data
-        statut = pointage.statut;
-        heure_pointage = pointage.heure_pointage;
-        heure_sortie = pointage.heure_sortie;
-        heure_debut_pause = pointage.heure_debut_pause;
-        heure_fin_pause = pointage.heure_fin_pause;
-        retard_minutes = pointage.retard_minutes;
-        taches_realisees = pointage.taches_realisees;
-        temps_supplementaire = pointage.temps_supplementaire;
-      } else if (ferieDates.has(dateStr)) {
-        statut = "ferie";
-      } else if (congeDates.has(dateStr)) {
-        statut = "conge";
-      } else {
-        statut = "absent";
-      }
-
-      allDays.push({
-        date: dateStr,
-        statut,
-        heure_pointage,
-        heure_sortie,
-        heure_debut_pause,
-        heure_fin_pause,
-        retard_minutes,
-        taches_realisees,
-        temps_supplementaire,
-        isFerie: ferieDates.has(dateStr),
-        isRestDayWorked: false,
-      });
-    } else if (pointage && pointage.heure_pointage) {
-      // Rest day (Sat/Sun) actually worked — mark it, don't treat as overtime.
-      allDays.push({
-        date: dateStr,
-        statut: pointage.statut,
-        heure_pointage: pointage.heure_pointage,
-        heure_sortie: pointage.heure_sortie,
-        heure_debut_pause: pointage.heure_debut_pause,
-        heure_fin_pause: pointage.heure_fin_pause,
-        retard_minutes: null,
-        taches_realisees: pointage.taches_realisees,
-        temps_supplementaire: 0,
-        isFerie: ferieDates.has(dateStr),
-        isRestDayWorked: true,
-      });
-    }
-    current.setDate(current.getDate() + 1);
-  }
-
-  const doc = new jsPDF("landscape", "mm", "a4");
-  const nom = displayName(employee);
-
-  addEmployeePresenceReport(
-    doc,
-    `Rapport de présence — ${nom}`,
-    `Poste : ${employee.poste || "—"}  •  Département : ${employee.departement || "—"}`,
-    allDays,
-    true
-  );
-
-  doc.save(`fiche_${nom.replace(/\s+/g, "_")}.pdf`);
-  toast.success("Rapport PDF téléchargé");
-}
 
 export const Route = createFileRoute("/_authenticated/admin/employes")({
   beforeLoad: async () => {
@@ -406,9 +301,13 @@ export const Route = createFileRoute("/_authenticated/admin/employes")({
 
 function AdminEmployes() {
   const qc = useQueryClient();
-  const [selectedEmployeeId, setSelectedEmployeeId] = useState<string | null>(null);
+  // ?id=… (lien « Fiche employé » depuis le calendrier) présélectionne la personne
+  const [selectedEmployeeId, setSelectedEmployeeId] = useState<string | null>(() =>
+    typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("id") : null,
+  );
+  const [recherche, setRecherche] = useState("");
 
-  const { data: employeesRaw = [] } = useQuery({
+  const { data: employeesRaw = [], isLoading: employesLoading } = useQuery({
     queryKey: ["admin-employes"],
     queryFn: async () => {
       const [{ data: profs }, { data: roles }, { data: soldes }] = await Promise.all([
@@ -455,16 +354,66 @@ function AdminEmployes() {
 
   return (
     <div className="space-y-4 max-w-full">
-      {/* Header */}
-      <div className="flex items-center justify-between flex-wrap gap-3">
-        <div>
-          <h1 className="text-2xl md:text-3xl font-semibold">Gestion des employés</h1>
-          <p className="text-muted-foreground">{employees.length} employé{employees.length > 1 ? "s" : ""} au total</p>
+      <PageHeader
+        title="Employés"
+        description={`${employees.filter((e: any) => e.actif).length} actifs sur ${employees.length}. Choisissez une personne pour ouvrir sa fiche.`}
+        actions={
+          <div className="grid grid-cols-2 sm:flex gap-2 w-full sm:w-auto">
+            <ExportPDFDialog employees={employees} />
+            <CreerEmployeDialog onDone={() => qc.invalidateQueries({ queryKey: ["admin-employes"] })} />
+          </div>
+        }
+      />
+
+      {/* Équipe : choisir une personne d'un geste */}
+      <div className="flex flex-col gap-3 rounded-2xl border bg-card p-3 lg:flex-row lg:items-center">
+        <div className="min-w-0 flex-1">
+        <div className="mb-2 flex items-center gap-2 px-1">
+          <Input
+            value={recherche}
+            onChange={(e) => setRecherche(e.target.value)}
+            placeholder="Rechercher un nom, un poste…"
+            className="h-9 max-w-xs"
+            aria-label="Rechercher un employé"
+          />
         </div>
-        <div className="grid grid-cols-2 sm:flex gap-2 w-full sm:w-auto">
-          <ExportPDFDialog employees={employees} />
-          <CreerEmployeDialog onDone={() => qc.invalidateQueries({ queryKey: ["admin-employes"] })} />
+        {employesLoading ? (
+          <div className="flex gap-3 px-1">{Array.from({ length: 6 }).map((_, i) => <Skeleton key={i} className="h-20 w-20 rounded-xl" />)}</div>
+        ) : (
+          <div className="flex gap-1 overflow-x-auto no-scrollbar pb-1">
+            {employees
+              .filter((e: any) => !recherche || `${e.prenom} ${e.nom} ${e.poste ?? ""} ${e.departement ?? ""}`.toLowerCase().includes(recherche.toLowerCase()))
+              .map((e: any) => {
+                const actif = selectedEmployee?.id === e.id;
+                return (
+                  <button
+                    key={e.id}
+                    type="button"
+                    onClick={() => setSelectedEmployeeId(e.id)}
+                    className={cn(
+                      "flex w-[84px] shrink-0 flex-col items-center gap-1.5 rounded-xl px-1 py-2 text-center transition-colors",
+                      actif ? "bg-gold-soft" : "hover:bg-muted/60",
+                      !e.actif && "opacity-50",
+                    )}
+                  >
+                    <UserAvatar user={e} size="md" ring={actif} />
+                    <span className={cn("w-full truncate text-xs", actif ? "font-semibold text-navy" : "text-muted-foreground")}>{e.prenom || e.email}</span>
+                  </button>
+                );
+              })}
+          </div>
+        )}
         </div>
+        {selectedEmployee && (
+          <div className="border-t pt-3 lg:border-l lg:border-t-0 lg:pl-3 lg:pt-0">
+            <ActionsEmploye
+              employee={selectedEmployee}
+              onRefresh={() => qc.invalidateQueries({ queryKey: ["admin-employes"] })}
+              onToggleActif={toggleActif}
+              onDelete={supprimer}
+            />
+          </div>
+        )}
       </div>
 
       <FicheEmploye
@@ -475,6 +424,50 @@ function AdminEmployes() {
         onToggleActif={toggleActif}
         onDelete={supprimer}
       />
+    </div>
+  );
+}
+
+// ============================================================
+// Actions sur l'employé sélectionné (dans la carte Équipe, à droite)
+// ============================================================
+function ActionsEmploye({
+  employee,
+  onRefresh,
+  onToggleActif,
+  onDelete,
+}: {
+  employee: any;
+  onRefresh: () => void;
+  onToggleActif: (id: string, actif: boolean) => void;
+  onDelete: (id: string) => void;
+}) {
+  return (
+    <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center sm:justify-end">
+      {!employee.actif && <Badge variant="destructive" className="col-span-2 justify-center sm:col-span-1">Inactif</Badge>}
+      <EditerDialog key={employee.id} emp={employee} onDone={onRefresh} />
+      <AlertDialog>
+        <AlertDialogTrigger asChild>
+          <Button size="sm" variant="outline" className="text-destructive hover:text-destructive">
+            <Trash2 className="w-4 h-4 mr-2" />
+            Supprimer
+          </Button>
+        </AlertDialogTrigger>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Supprimer {displayName(employee)} ?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Cette action est irréversible. L'utilisateur, son profil, ses pointages, demandes et solde de congés seront supprimés.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Annuler</AlertDialogCancel>
+            <AlertDialogAction className="bg-destructive text-destructive-foreground" onClick={() => onDelete(employee.id)}>
+              Supprimer définitivement
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
@@ -639,34 +632,34 @@ function FicheEmploye({
     },
   });
 
+  // Mois affiché dans l'onglet Présence (suit le calendrier)
+  const [moisProfil, setMoisProfil] = useState(() => {
+    const n = new Date();
+    return new Date(n.getFullYear(), n.getMonth(), 1);
+  });
   const { data: pointagesData = [] } = useQuery({
-    queryKey: ["employee-pointages", employee?.id],
+    queryKey: ["employee-pointages", employee?.id, toISODate(moisProfil)],
     enabled: !!employee,
     queryFn: async () => {
-      const monthAgo = new Date();
-      monthAgo.setMonth(monthAgo.getMonth() - 1);
       const { data } = await supabase
         .from("pointages")
         .select("*")
         .eq("user_id", employee.id)
-        .gte("date", monthAgo.toISOString().split("T")[0])
+        .gte("date", toISODate(moisProfil))
+        .lte("date", toISODate(new Date(moisProfil.getFullYear(), moisProfil.getMonth() + 1, 0)))
         .order("date", { ascending: false });
       return data ?? [];
     },
   });
-
-  // ---- Heures sup queries ----
-  const { data: soldeHeuresSup = 0, refetch: refetchSolde } = useQuery({
-    queryKey: ["employee-solde-heures-sup", employee?.id],
+  const { data: debutSuivi = null } = useQuery({
+    queryKey: ["premier-pointage", employee?.id],
     enabled: !!employee,
-    queryFn: async () => {
-      const { data, error } = await supabase.rpc('get_solde_heures_sup', { _user_id: employee.id });
-      if (error) throw error;
-      return data ?? 0;
-    },
+    queryFn: async () => (await premiersPointages([employee.id])).get(employee.id) ?? null,
+    staleTime: 10 * 60 * 1000,
   });
 
-  const { data: conversionsData = [], refetch: refetchConversions } = useQuery({
+  // ---- Heures sup queries ----
+  const { data: conversionsData = [] } = useQuery({
     queryKey: ["employee-conversions-heures-sup", employee?.id],
     enabled: !!employee,
     queryFn: async () => {
@@ -681,7 +674,11 @@ function FicheEmploye({
 
   // ---- Fetch holidays for the current month ----
   // DÉCLARÉ AVANT LE EARLY RETURN - RESPECTE L'ORDRE DES HOOKS
-  const now = new Date();
+  const now = moisProfil;
+  const libelleMoisProfil =
+    toISODate(moisProfil) === toISODate(new Date(new Date().getFullYear(), new Date().getMonth(), 1))
+      ? "Ce mois-ci"
+      : moisProfil.toLocaleDateString("fr-FR", { month: "long", year: "numeric" }).replace(/^./, (c) => c.toUpperCase());
   const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
   const monthEnd = new Date(now.getFullYear(), now.getMonth() + 1, 0);
   const { data: feries = [] } = useQuery({
@@ -773,13 +770,18 @@ function FicheEmploye({
         
         if (pointage) {
           // Use actual pointage data
-          const statut = pointage.statut;
+          // Retard compté seulement après 08:30 (minutes toujours depuis 08:00)
+          const statut =
+            pointage.statut === "present" || pointage.statut === "retard"
+              ? estRetard(pointage) ? "retard" : "present"
+              : pointage.statut;
           counts[statut as keyof typeof counts] = ((counts[statut as keyof typeof counts] as number) || 0) + 1;
         } else if (congeSet.has(dateStr)) {
           // Day is covered by approved congé
           counts.conge += 1;
-        } else {
-          // Working day with no pointage and no congé = absent
+        } else if (estAbsentSansPointage(dateStr, toISODate(today), debutSuivi)) {
+          // Jour ouvré sans pointage : absent seulement depuis le 1er pointage
+          // de la personne, et aujourd'hui seulement après 17:00
           counts.absent += 1;
         }
       }
@@ -833,176 +835,92 @@ function FicheEmploye({
 
   return (
     <div className="space-y-4">
-      {/* Ribbon de sélection + actions */}
-      <Card>
-        <CardContent className="p-3">
-          <div className="flex items-center justify-between gap-3 flex-wrap">
-            <div className="flex items-center gap-2 min-w-0">
-              <Button variant="outline" size="icon" className="shrink-0" onClick={prevEmployee}>
-                <ChevronLeft className="w-4 h-4" />
+      {/* En-tête de la fiche */}
+      <section className="overflow-hidden rounded-2xl border bg-card">
+        <div className="relative bg-navy px-5 pt-5 pb-14 sm:px-6 text-white">
+          <div className="pointer-events-none absolute -right-12 -top-16 h-48 w-48 rounded-full border border-gold/20" aria-hidden />
+          <div className="relative flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1">
+              <Button variant="ghost" size="icon" className="h-8 w-8 rounded-full text-white/70 hover:bg-white/10 hover:text-white" onClick={prevEmployee} aria-label="Personne précédente">
+                <ChevronLeft className="h-4 w-4" />
               </Button>
-              <Select value={employee.id} onValueChange={(value) => onSelectEmployee(value)}>
-                <SelectTrigger className="w-[180px] sm:w-[250px]">
-                  <SelectValue>
-                    <div className="flex items-center gap-2 min-w-0">
-                      <Avatar className="w-6 h-6 shrink-0">
-                        <AvatarImage src={employee.photo_url ?? undefined} />
-                        <AvatarFallback>{initials(employee)}</AvatarFallback>
-                      </Avatar>
-                      <span className="truncate">{displayName(employee)}</span>
-                    </div>
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  {allEmployees.map((e) => (
-                    <SelectItem key={e.id} value={e.id}>
-                      <div className="flex items-center gap-2">
-                        <Avatar className="w-6 h-6">
-                          <AvatarImage src={e.photo_url ?? undefined} />
-                          <AvatarFallback>{initials(e)}</AvatarFallback>
-                        </Avatar>
-                        <span>{displayName(e)}</span>
-                      </div>
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <Button variant="outline" size="icon" className="shrink-0" onClick={nextEmployee}>
-                <ChevronRight className="w-4 h-4" />
+              <Button variant="ghost" size="icon" className="h-8 w-8 rounded-full text-white/70 hover:bg-white/10 hover:text-white" onClick={nextEmployee} aria-label="Personne suivante">
+                <ChevronRight className="h-4 w-4" />
               </Button>
             </div>
-            <div className="grid grid-cols-2 sm:flex items-center gap-2 w-full sm:w-auto">
-              {!employee.actif && <Badge variant="destructive" className="col-span-2 justify-center sm:col-span-1">Inactif</Badge>}
-              <EditerDialog key={employee.id} emp={employee} onDone={onRefresh} />
-              <Button size="sm" variant="outline" onClick={() => onToggleActif(employee.id, employee.actif)}>
-                {employee.actif ? <UserX className="w-4 h-4 mr-2" /> : <UserCheck className="w-4 h-4 mr-2" />}
-                {employee.actif ? "Désactiver" : "Activer"}
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => exportSingleEmployeePDF(employee)}>
-                <Download className="w-4 h-4 mr-2" />
-                Export PDF
-              </Button>
-              <AlertDialog>
-                <AlertDialogTrigger asChild>
-                  <Button size="sm" variant="outline" className="text-destructive hover:text-destructive">
-                    <Trash2 className="w-4 h-4 mr-2" />
-                    Supprimer
-                  </Button>
-                </AlertDialogTrigger>
-                <AlertDialogContent>
-                  <AlertDialogHeader>
-                    <AlertDialogTitle>Supprimer {displayName(employee)} ?</AlertDialogTitle>
-                    <AlertDialogDescription>
-                      Cette action est irréversible. L'utilisateur, son profil, ses pointages, demandes et solde de congés seront supprimés.
-                    </AlertDialogDescription>
-                  </AlertDialogHeader>
-                  <AlertDialogFooter>
-                    <AlertDialogCancel>Annuler</AlertDialogCancel>
-                    <AlertDialogAction className="bg-destructive text-destructive-foreground" onClick={() => onDelete(employee.id)}>
-                      Supprimer définitivement
-                    </AlertDialogAction>
-                  </AlertDialogFooter>
-                </AlertDialogContent>
-              </AlertDialog>
+            {!employee.actif && <span className="rounded-full bg-destructive px-2.5 py-0.5 text-xs font-medium">Compte désactivé</span>}
+          </div>
+        </div>
+        <div className="-mt-12 px-5 pb-5 sm:px-6">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:gap-4">
+            <UserAvatar user={employee} size="xl" ring className="[&>span]:h-24 [&>span]:w-24 [&>span]:text-2xl" />
+            <div className="min-w-0 flex-1 sm:pt-[54px]">
+              <h2 className="text-2xl font-semibold tracking-tight text-navy">{employee.prenom} {employee.nom}</h2>
+              <p className="text-muted-foreground">{[employee.poste, employee.departement].filter(Boolean).join(", ") || "Poste non renseigné"}</p>
             </div>
           </div>
-        </CardContent>
-      </Card>
-
-      {/* En-tête de la fiche avec photo et infos principales */}
-      <Card>
-        <CardContent className="p-6">
-          <div className="flex flex-col md:flex-row gap-6">
-            <div className="flex-shrink-0">
-              <div className="w-32 h-32 md:w-40 md:h-40 rounded-lg overflow-hidden border-2 border-muted mx-auto md:mx-0">
-                <Avatar className="w-full h-full rounded-none">
-                  <AvatarImage src={employee.photo_url ?? undefined} className="object-cover" />
-                  <AvatarFallback className="text-4xl font-bold">{initials(employee)}</AvatarFallback>
-                </Avatar>
+          <dl className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
+            {[
+              ["Dans l'équipe depuis", employee.date_embauche ? formatDateFR(employee.date_embauche, "numeric") : "—"],
+              ["Solde de congés", `${Number(employee.solde ?? 0).toLocaleString("fr-FR", { maximumFractionDigits: 2 })} jours`],
+              ["Contrat", employee.type_contrat || "—"],
+              [libelleMoisProfil, `${monthStats.present + monthStats.retard} j travaillés, ${monthStats.retard} retard${monthStats.retard > 1 ? "s" : ""}`],
+            ].map(([k, v]) => (
+              <div key={k} className="rounded-xl bg-muted/60 px-3 py-2.5">
+                <dt className="text-xs text-muted-foreground">{k}</dt>
+                <dd className="mt-0.5 font-medium text-navy">{v}</dd>
               </div>
-            </div>
-
-            <div className="flex-1 min-w-0">
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div>
-                  <h2 className="text-2xl font-bold">{employee.prenom} {employee.nom}</h2>
-                  <p className="text-lg text-muted-foreground">{employee.poste || "Poste non défini"}</p>
-                  <div className="flex items-center gap-2 mt-1 text-sm text-muted-foreground">
-                    <Building className="w-4 h-4" />
-                    <span>{employee.departement || "Département non défini"}</span>
-                  </div>
-                </div>
-                <div className="text-sm text-right">
-                  <div>Employé depuis : <span className="font-medium">{employee.date_embauche ? formatDateFR(employee.date_embauche) : "—"}</span></div>
-                  <div>Solde congés : <span className="font-bold text-primary">{Number(employee.solde).toFixed(2)} jours</span></div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-4 pt-4 border-t">
-                <div className="flex items-center gap-2 text-sm">
-                  <Mail className="w-4 h-4 text-muted-foreground" />
-                  <span className="truncate">{employee.email}</span>
-                </div>
-                {employee.telephone && (
-                  <div className="flex items-center gap-2 text-sm">
-                    <Phone className="w-4 h-4 text-muted-foreground" />
-                    <span>{employee.telephone}</span>
-                  </div>
-                )}
-                {employee.whatsapp && (
-                  <div className="flex items-center gap-2 text-sm">
-                    <MessageCircle className="w-4 h-4 text-green-500" />
-                    <span>{employee.whatsapp}</span>
-                  </div>
-                )}
-                {employee.manager && (
-                  <div className="flex items-center gap-2 text-sm">
-                    <Users className="w-4 h-4 text-muted-foreground" />
-                    <span>Manager : {employee.manager}</span>
-                  </div>
-                )}
-              </div>
-            </div>
+            ))}
+          </dl>
+          <div className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-sm text-muted-foreground">
+            <span className="inline-flex items-center gap-1.5"><Mail className="h-4 w-4" />{employee.email}</span>
+            {employee.telephone && <a href={`tel:${employee.telephone}`} className="inline-flex items-center gap-1.5 hover:text-navy"><Phone className="h-4 w-4" />{employee.telephone}</a>}
+            {employee.whatsapp && (
+              <a href={`https://wa.me/${String(employee.whatsapp).replace(/[^\d]/g, "")}`} target="_blank" rel="noopener" className="inline-flex items-center gap-1.5 hover:text-navy">
+                <MessageCircle className="h-4 w-4 text-success" />{employee.whatsapp}
+              </a>
+            )}
+            {employee.manager && <span className="inline-flex items-center gap-1.5"><Users className="h-4 w-4" />Manager : {employee.manager}</span>}
           </div>
-        </CardContent>
-      </Card>
+        </div>
+      </section>
 
       {/* ===== ONGLETS ===== */}
       <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
-        <TabsList className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 xl:grid-cols-9">
-          <TabsTrigger value="informations" className="text-xs lg:text-sm">
+        <TabsList className="flex w-full h-auto justify-start overflow-x-auto no-scrollbar gap-1 p-1">
+          <TabsTrigger value="informations" className="shrink-0 text-xs lg:text-sm">
             <User className="w-4 h-4 mr-2" />
             Infos
           </TabsTrigger>
-          <TabsTrigger value="conges" className="text-xs lg:text-sm">
+          <TabsTrigger value="conges" className="shrink-0 text-xs lg:text-sm">
             <Calendar className="w-4 h-4 mr-2" />
             Congés
           </TabsTrigger>
-          <TabsTrigger value="contrat" className="text-xs lg:text-sm">
+          <TabsTrigger value="contrat" className="shrink-0 text-xs lg:text-sm">
             <FileSignature className="w-4 h-4 mr-2" />
             Contrat
           </TabsTrigger>
-          <TabsTrigger value="presence" className="text-xs lg:text-sm">
+          <TabsTrigger value="presence" className="shrink-0 text-xs lg:text-sm">
             <Clock className="w-4 h-4 mr-2" />
             Présence
           </TabsTrigger>
-          <TabsTrigger value="primes" className="text-xs lg:text-sm">
+          <TabsTrigger value="primes" className="shrink-0 text-xs lg:text-sm">
             <Coins className="w-4 h-4 mr-2" />
             Primes
           </TabsTrigger>
-          <TabsTrigger value="heures_sup" className="text-xs lg:text-sm">
+          <TabsTrigger value="heures_sup" className="shrink-0 text-xs lg:text-sm">
             <Timer className="w-4 h-4 mr-2" />
             Heures sup
           </TabsTrigger>
-          <TabsTrigger value="sante" className="text-xs lg:text-sm">
+          <TabsTrigger value="sante" className="shrink-0 text-xs lg:text-sm">
             <Stethoscope className="w-4 h-4 mr-2" />
             Santé
           </TabsTrigger>
-          <TabsTrigger value="banque" className="text-xs lg:text-sm">
+          <TabsTrigger value="banque" className="shrink-0 text-xs lg:text-sm">
             <Banknote className="w-4 h-4 mr-2" />
             Banque
           </TabsTrigger>
-          <TabsTrigger value="urgence" className="text-xs lg:text-sm">
+          <TabsTrigger value="urgence" className="shrink-0 text-xs lg:text-sm">
             <Heart className="w-4 h-4 mr-2" />
             Urgence
           </TabsTrigger>
@@ -1224,81 +1142,12 @@ function FicheEmploye({
             <Card className="lg:col-span-2">
               <CardHeader><CardTitle className="text-sm font-medium">Calendrier de présence</CardTitle></CardHeader>
               <CardContent>
-                <div className="grid grid-cols-7 gap-1 text-center">
-                  {['Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam', 'Dim'].map((d) => (
-                    <div key={d} className="text-xs font-medium text-muted-foreground p-1">{d}</div>
-                  ))}
-                  {Array.from({ length: 35 }, (_, i) => {
-                    const date = new Date(now.getFullYear(), now.getMonth(), 1);
-                    // BUG 1 FIX: Utiliser la même formule que EmployeeCalendar.tsx
-                    const firstDayOfWeek = (date.getDay() + 6) % 7;
-                    const day = i - firstDayOfWeek + 1;
-                    if (day < 1 || day > 31) return <div key={i} className="p-2 text-sm opacity-0">-</div>;
-                    const dateStr = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-                    const pointage = pointagesData.find((p: any) => p.date === dateStr);
-                    const status = pointage?.statut;
-                    const currentDate = new Date();
-                    const isFuture = new Date(dateStr) > currentDate;
-                    const dow = new Date(dateStr).getDay();
-                    const isWeekend = dow === 0 || dow === 6;
-                    const isFerie = ferieSet.has(dateStr);
-                    const isConge = congeSet.has(dateStr);
-
-                    // Determine cell styling
-                    let cellBg = "";
-                    let statusDisplay = null;
-
-                    if (isConge) {
-                      cellBg = "bg-purple-100 border-purple-300";
-                      statusDisplay = <span className="text-purple-600 font-medium">🌴</span>;
-                    } else if (status === "present") {
-                      cellBg = "bg-green-50 border-green-200";
-                      statusDisplay = <span className="text-green-600">✓</span>;
-                    } else if (status === "retard") {
-                      cellBg = "bg-yellow-50 border-yellow-200";
-                      statusDisplay = <span className="text-yellow-600">⏰</span>;
-                    } else if (status === "absent") {
-                      cellBg = "bg-red-50 border-red-200";
-                      statusDisplay = <span className="text-red-600">✗</span>;
-                    } else if (status === "absent_justifie") {
-                      cellBg = "bg-orange-50 border-orange-200";
-                      statusDisplay = <span className="text-orange-600">📋</span>;
-                    } else if (isFerie) {
-                      cellBg = "statut-ferie";
-                      statusDisplay = <span className="text-teal-600">🏖️</span>;
-                    } else if (!status && !isFuture && !isWeekend) {
-                      // This is a working day with no pointage and not a holiday or congé = absent
-                      cellBg = "bg-red-50 border-red-200";
-                      statusDisplay = <span className="text-red-600">✗</span>;
-                    } else if (isWeekend && !status) {
-                      cellBg = "bg-gray-100 border-gray-200";
-                      statusDisplay = null;
-                    }
-
-                    return (
-                      <div key={i} className={`p-2 border rounded-lg text-sm ${cellBg}`}>
-                        <div className="font-medium">{day}</div>
-                        <div className="text-xs">
-                          {statusDisplay}
-                          {!statusDisplay && !cellBg && <span className="text-gray-300">·</span>}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-                <div className="flex flex-wrap gap-3 mt-3 text-xs text-muted-foreground">
-                  <span className="flex items-center gap-1"><span className="w-3 h-3 rounded-sm bg-green-50 border border-green-200 inline-block" />✓ Présent</span>
-                  <span className="flex items-center gap-1"><span className="w-3 h-3 rounded-sm bg-yellow-50 border border-yellow-200 inline-block" />Retard</span>
-                  <span className="flex items-center gap-1"><span className="w-3 h-3 rounded-sm bg-red-50 border border-red-200 inline-block" />✗ Absent</span>
-                  <span className="flex items-center gap-1"><span className="w-3 h-3 rounded-sm bg-orange-50 border border-orange-200 inline-block" />Justifié</span>
-                  <span className="flex items-center gap-1"><span className="w-3 h-3 rounded-sm bg-purple-100 border border-purple-300 inline-block" /> Congé</span>
-                  <span className="flex items-center gap-1"><span className="w-3 h-3 rounded-sm statut-ferie inline-block" /> Férié</span>
-                </div>
+                <EmployeeCalendar userId={employee.id} admin onMoisChange={setMoisProfil} />
               </CardContent>
             </Card>
 
             <Card>
-              <CardHeader><CardTitle className="text-sm font-medium">Résumé du mois</CardTitle></CardHeader>
+              <CardHeader><CardTitle className="text-sm font-medium">Résumé — {libelleMoisProfil.toLowerCase()}</CardTitle></CardHeader>
               <CardContent>
                 <div className="space-y-2">
                   <div className="flex justify-between text-sm p-2 border-b">
@@ -1306,16 +1155,12 @@ function FicheEmploye({
                     <span className="font-medium">{monthStats.present}</span>
                   </div>
                   <div className="flex justify-between text-sm p-2 border-b">
-                    <span className="text-muted-foreground">Retards</span>
+                    <span className="text-muted-foreground">Retards (après 08:30)</span>
                     <span className="font-medium text-yellow-600">{monthStats.retard}</span>
                   </div>
                   <div className="flex justify-between text-sm p-2 border-b">
                     <span className="text-muted-foreground">Absences</span>
                     <span className="font-medium text-red-500">{monthStats.absent}</span>
-                  </div>
-                  <div className="flex justify-between text-sm p-2 border-b">
-                    <span className="text-muted-foreground">Absences justifiées</span>
-                    <span className="font-medium text-orange-600">{monthStats.absent_justifie}</span>
                   </div>
                   <div className="flex justify-between text-sm p-2 border-b">
                     <span className="text-muted-foreground">Congés</span>
@@ -1357,54 +1202,15 @@ function FicheEmploye({
 
         {/* ===== ONGLET HEURES SUP ===== */}
         <TabsContent value="heures_sup" className="space-y-4">
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-            <Card className="lg:col-span-1">
-              <CardHeader>
-                <CardTitle className="text-sm font-medium flex items-center gap-2">
-                  <Timer className="w-4 h-4" />
-                  Solde disponible
-                </CardTitle>
-              </CardHeader>
-              <CardContent>
-                <div className="text-center">
-                  <div className={`text-4xl font-bold ${soldeHeuresSup > 0 ? 'text-green-600' : 'text-red-500'}`}>
-                    {Number(soldeHeuresSup).toFixed(2)}h
-                  </div>
-                  <div className="text-sm text-muted-foreground mt-1">heures supplémentaires disponibles</div>
-                  <div className="text-xs text-muted-foreground mt-2">
-                    {soldeHeuresSup > 0 ? '✅ Peut être converti' : '❌ Aucun solde disponible'}
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
+          <HeuresSupEmploye userId={employee.id} />
 
-            <Card className="lg:col-span-2">
-              <CardHeader>
-                <CardTitle className="text-sm font-medium flex items-center gap-2">
-                  <Timer className="w-4 h-4" />
-                  Convertir des heures supplémentaires
-                </CardTitle>
-              </CardHeader>
-              <CardContent>
-                <HeuresSupConversionForm
-                  employeeId={employee.id}
-                  soldeDisponible={soldeHeuresSup}
-                  onSuccess={() => {
-                    refetchSolde();
-                    refetchConversions();
-                    qc.invalidateQueries({ queryKey: ["employee-primes", employee.id] });
-                  }}
-                />
-              </CardContent>
-            </Card>
-          </div>
-
-          {/* Historique des conversions */}
+          {/* Historique des anciennes conversions (supprimées depuis le nouvel accord) */}
+          {conversionsData.length > 0 && (
           <Card>
             <CardHeader>
               <CardTitle className="text-sm font-medium flex items-center gap-2">
                 <Clock className="w-4 h-4" />
-                Historique des conversions
+                Anciennes conversions (historique)
               </CardTitle>
             </CardHeader>
             <CardContent>
@@ -1449,6 +1255,7 @@ function FicheEmploye({
               </ScrollArea>
             </CardContent>
           </Card>
+          )}
         </TabsContent>
 
         {/* ===== ONGLET SANTÉ ===== */}
@@ -1572,127 +1379,6 @@ function FicheEmploye({
 }
 
 // ============================================================
-// HeuresSupConversionForm - Sub-component for the heures sup tab
-// ============================================================
-function HeuresSupConversionForm({
-  employeeId,
-  soldeDisponible,
-  onSuccess,
-}: {
-  employeeId: string;
-  soldeDisponible: number;
-  onSuccess: () => void;
-}) {
-  const [heures, setHeures] = useState<number>(1);
-  const [type, setType] = useState<"conge" | "prime">("conge");
-  const [commentaire, setCommentaire] = useState("");
-  const [loading, setLoading] = useState(false);
-
-  const isValid = heures > 0 && heures <= soldeDisponible;
-
-  const handleSubmit = async () => {
-    if (!isValid) return;
-
-    setLoading(true);
-    try {
-      const { data, error } = await supabase.rpc('convertir_heures_sup', {
-        _user_id: employeeId,
-        _heures: heures,
-        _type: type,
-        _commentaire: commentaire || null,
-      });
-
-      if (error) throw error;
-
-      const message = type === 'conge'
-        ? `${heures}h converties en ${Number(data.jours_conge).toFixed(2)} jours de congé`
-        : `${heures}h converties en ${data.montant} TND de prime`;
-
-      toast.success(`✅ ${message}`);
-      setHeures(1);
-      setCommentaire("");
-      onSuccess();
-    } catch (err: any) {
-      toast.error(err.message || "Erreur lors de la conversion");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  return (
-    <div className="space-y-4">
-      <div className="grid grid-cols-2 gap-3">
-        <div className="space-y-1">
-          <Label>Heures à convertir</Label>
-          <Input
-            type="number"
-            step="0.5"
-            min={0.5}
-            max={soldeDisponible}
-            value={heures}
-            onChange={(e) => setHeures(Number(e.target.value))}
-            disabled={loading}
-          />
-          <p className="text-xs text-muted-foreground">
-            Max: {Number(soldeDisponible).toFixed(1)}h
-          </p>
-        </div>
-        <div className="space-y-1">
-          <Label>Type de conversion</Label>
-          <Select
-            value={type}
-            onValueChange={(v: "conge" | "prime") => setType(v)}
-            disabled={loading}
-          >
-            <SelectTrigger>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="conge">📅 Congé (1h = 0.125 jour)</SelectItem>
-              <SelectItem value="prime">💰 Prime (1h = 5 TND)</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-      </div>
-
-      <div className="space-y-1">
-        <Label>Commentaire (optionnel)</Label>
-        <Input
-          placeholder="Motif de la conversion..."
-          value={commentaire}
-          onChange={(e) => setCommentaire(e.target.value)}
-          disabled={loading}
-        />
-      </div>
-
-      <div className="text-sm text-muted-foreground p-3 bg-muted rounded-lg">
-        {type === 'conge' ? (
-          <span>🔹 {heures}h → <b>{Number(heures * 0.125).toFixed(2)} jours</b> de congé</span>
-        ) : (
-          <span>🔹 {heures}h → <b>{Number(heures * 5).toFixed(2)} TND</b> de prime</span>
-        )}
-      </div>
-
-      <Button
-        onClick={handleSubmit}
-        disabled={!isValid || loading}
-        className="w-full"
-      >
-        {loading ? "Conversion en cours..." : "Convertir"}
-      </Button>
-
-      {!isValid && heures > 0 && (
-        <p className="text-xs text-destructive">
-          {heures > soldeDisponible
-            ? `Solde insuffisant (disponible: ${Number(soldeDisponible).toFixed(1)}h)`
-            : "Les heures doivent être supérieures à 0"}
-        </p>
-      )}
-    </div>
-  );
-}
-
-// ============================================================
 // Export PDF Dialog (updated)
 // ============================================================
 function ExportPDFDialog({ employees }: { employees: any[] }) {
@@ -1706,7 +1392,7 @@ function ExportPDFDialog({ employees }: { employees: any[] }) {
     const [pointagesResult, demandesResult, feriesResult] = await Promise.all([
       supabase
         .from("pointages")
-        .select("date,heure_pointage,heure_sortie,heure_debut_pause,heure_fin_pause,statut,retard_minutes,taches_realisees,user_id,temps_supplementaire")
+        .select("date,heure_pointage,heure_sortie,heure_debut_pause,heure_fin_pause,statut,retard_minutes,taches_realisees,user_id,temps_supplementaire,bilan_jour_minutes")
         .order("date", { ascending: true })
         .limit(10000),
       supabase
@@ -1815,6 +1501,7 @@ function ExportPDFDialog({ employees }: { employees: any[] }) {
           days.push({
             date: dateStr, statut, heure_pointage, heure_sortie, heure_debut_pause, heure_fin_pause,
             retard_minutes, taches_realisees, temps_supplementaire, isRestDayWorked: false,
+            bilan_jour_minutes: pointage?.bilan_jour_minutes ?? null,
           });
         } else if (pointage && pointage.heure_pointage) {
           days.push({

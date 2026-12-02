@@ -314,7 +314,9 @@ function render(
   // ---- Fixed bottom zone (anchored to the page bottom) ----
   const sigY = pageHeight - 44;
   const bannerH = 12;
-  const reserve = bannerH + 5 + 6 + (noteLines.length ? noteLines.length * 4 + 3 : 0) + 4;
+  const primeRepas = Number(fiche.prime_repas ?? 0);
+  const reserve =
+    bannerH + 5 + 6 + (primeRepas > 0 ? 7 : 0) + (noteLines.length ? noteLines.length * 4 + 3 : 0) + 4;
 
   // ---- One-page fit: pick font/padding from the space available per row ----
   sectionTitle("Détails paie", "تفاصيل الأجر", y);
@@ -384,6 +386,22 @@ function render(
   doc.text(`${fmt(fiche.net_a_payer)} DT`, R - 5, y + bannerH / 2 + 1.4, { align: "right" });
 
   y += bannerH + 6;
+
+  // ------------------------------------- Prime de repas (carte Pluxee), hors net
+  if (primeRepas > 0) {
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(9);
+    doc.setTextColor(...BLACK);
+    doc.text("Prime de repas (carte Pluxee)", marginLeft, y);
+    doc.setFontSize(8);
+    doc.setTextColor(...GRAY);
+    doc.text("versée sur la carte, non comprise dans le net", marginLeft + 48, y);
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(9.5);
+    doc.setTextColor(...BLACK);
+    doc.text(`${fmt(primeRepas)} DT`, R - 5, y, { align: "right" });
+    y += 7;
+  }
 
   // ------------------------------------------------------------ Paiement line
   doc.setFont("helvetica", "normal");

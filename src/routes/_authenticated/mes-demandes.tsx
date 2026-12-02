@@ -12,18 +12,35 @@ import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogFooter } from "@/components/ui/dialog";
 import { Badge } from "@/components/ui/badge";
 import { toast } from "sonner";
-import { DEMANDE_TYPE_LABELS, DEMANDE_STATUT_LABELS, formatDateFR } from "@/lib/format";
-import { Plus, Upload, FileCheck, XCircle, Clock } from "lucide-react";
+import { DEMANDE_TYPE_LABELS, formatDateFR, majuscule } from "@/lib/format";
+import { EmptyState, Metric, PageHeader, PageSkeleton, Panel, RowsSkeleton, StatusPill } from "@/components/v2/ui";
+import { cn } from "@/lib/utils";
+import { Plus, Upload, FileCheck, Palmtree, DoorOpen, CalendarX2, Banknote, Stethoscope } from "lucide-react";
 
 export const Route = createFileRoute("/_authenticated/mes-demandes")({
   component: MesDemandes,
 });
 
+const TYPE_ICON: Record<string, typeof Palmtree> = {
+  conge_annuel: Palmtree,
+  sortie_anticipee: DoorOpen,
+  absence_exceptionnelle: CalendarX2,
+  avance: Banknote,
+};
+
+const jourCourt = (iso: string) =>
+  new Date(`${iso}T12:00:00`).toLocaleDateString("fr-FR", { weekday: "short", day: "numeric", month: "short" });
+
+function depuis(iso: string) {
+  const j = Math.floor((Date.now() - new Date(iso).getTime()) / 86400_000);
+  return j <= 0 ? "aujourd'hui" : j === 1 ? "hier" : `il y a ${j} jours`;
+}
+
 function MesDemandes() {
   const qc = useQueryClient();
-  const { data: user } = useQuery({ queryKey: ["current-user"], queryFn: fetchCurrentUser });
+  const { data: user } = useQuery({ queryKey: ["current-user"], queryFn: fetchCurrentUser, staleTime: 5 * 60_000 });
 
-  const { data: demandes = [] } = useQuery({
+  const { data: demandes = [], isLoading } = useQuery({
     queryKey: ["mes-demandes", user?.id],
     enabled: !!user,
     queryFn: async () => {
@@ -41,96 +58,128 @@ function MesDemandes() {
     },
   });
 
+  const { data: solde } = useQuery({
+    queryKey: ["solde", user?.id],
+    enabled: !!user,
+    queryFn: async () => {
+      const { data } = await supabase.from("solde_conges").select("solde_actuel").eq("user_id", user!.id).maybeSingle();
+      return Number(data?.solde_actuel ?? 0);
+    },
+  });
+
   const supprimer = async (id: string) => {
-    if (!confirm("Supprimer cette demande ?")) return;
+    if (!confirm("Annuler cette demande ?")) return;
     const { error } = await supabase.from("demandes").delete().eq("id", id);
     if (error) return toast.error(error.message);
-    toast.success("Supprimée");
+    toast.success("Demande annulée");
     qc.invalidateQueries({ queryKey: ["mes-demandes"] });
   };
 
-  if (!user) return null;
+  if (!user) return <PageSkeleton metrics={3} />;
+
+  const enAttente = demandes.filter((d) => d.statut === "en_attente").length + justifs.filter((j) => j.statut === "en_attente").length;
+  const anneeISO = `${new Date().getFullYear()}-01-01`;
+  const congesPris = demandes
+    .filter((d) => d.type === "conge_annuel" && d.statut === "approuve" && d.date_debut >= anneeISO)
+    .reduce((t, d) => t + Number(d.jours_deduits ?? 0), 0);
 
   return (
-    <div className="space-y-6 max-w-5xl">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl md:text-3xl font-semibold">Mes demandes</h1>
-          <p className="text-muted-foreground">Congés, sorties et justificatifs</p>
-        </div>
-        <div className="flex gap-2">
-          <NouvelleDemandeDialog userId={user.id} onDone={() => qc.invalidateQueries({ queryKey: ["mes-demandes"] })} />
-          <NouveauJustifDialog userId={user.id} onDone={() => qc.invalidateQueries({ queryKey: ["mes-justifs"] })} />
-        </div>
+    <div className="space-y-6">
+      <PageHeader
+        title="Mes demandes"
+        description="Congés, sorties, absences, avances et justificatifs maladie."
+        actions={
+          <div className="grid grid-cols-2 sm:flex gap-2 w-full sm:w-auto [&_button]:w-full">
+            <NouvelleDemandeDialog userId={user.id} onDone={() => qc.invalidateQueries({ queryKey: ["mes-demandes"] })} />
+            <NouveauJustifDialog userId={user.id} onDone={() => qc.invalidateQueries({ queryKey: ["mes-justifs"] })} />
+          </div>
+        }
+      />
+
+      <div className="grid grid-cols-3 gap-3">
+        <Metric label="Solde de congés" value={`${Number(solde ?? 0).toLocaleString("fr-FR", { maximumFractionDigits: 2 })} j`} tone="gold" />
+        <Metric label="En attente" value={enAttente} tone={enAttente ? "warning" : "neutral"} hint={enAttente ? "réponse à venir" : "rien en cours"} />
+        <Metric label={`Congés pris en ${new Date().getFullYear()}`} value={`${congesPris.toLocaleString("fr-FR")} j`} tone="conge" />
       </div>
 
-      <Card>
-        <CardHeader><CardTitle>Congés, sorties et absences</CardTitle></CardHeader>
-        <CardContent>
-          {demandes.length === 0 ? (
-            <p className="text-center text-muted-foreground py-8">Aucune demande.</p>
-          ) : (
-            <div className="space-y-2">
-              {demandes.map((d) => (
-                <div key={d.id} className="p-4 rounded-md border flex flex-wrap items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="font-medium">{DEMANDE_TYPE_LABELS[d.type]}</span>
-                      <StatusBadge s={d.statut} />
+      <Panel title="Mes demandes" bodyClassName="p-0 sm:p-0">
+        {isLoading ? (
+          <RowsSkeleton rows={3} className="p-4" />
+        ) : demandes.length === 0 ? (
+          <EmptyState icon={Palmtree} title="Aucune demande pour l'instant">
+            Besoin d'un congé ou d'une sortie ? Utilisez « Nouvelle demande ».
+          </EmptyState>
+        ) : (
+          <ul className="divide-y">
+            {demandes.map((d) => {
+              const Icon = TYPE_ICON[d.type] ?? FileCheck;
+              const nb = d.type === "conge_annuel" ? Number(d.jours_deduits ?? 0) : 0;
+              return (
+                <li key={d.id} className="flex items-start gap-3 px-4 py-3.5 sm:px-5">
+                  <span className={cn(
+                    "mt-0.5 inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl",
+                    d.statut === "approuve" ? "bg-success/10 text-success" : d.statut === "refuse" ? "bg-destructive/10 text-destructive" : "bg-gold-soft text-gold-deep",
+                  )}>
+                    <Icon className="h-5 w-5" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-medium text-navy">{DEMANDE_TYPE_LABELS[d.type]}</span>
+                      <StatusPill statut={d.statut} />
                     </div>
-                    <div className="text-sm text-muted-foreground mt-1">
-                      {formatDateFR(d.date_debut)}{d.date_debut !== d.date_fin ? ` → ${formatDateFR(d.date_fin)}` : ""}
-                      {d.heure_sortie ? ` — sortie à ${d.heure_sortie.slice(0, 5)}` : ""}
-                      {/* CHANGEMENT #1: Affichage de l'heure de retour */}
-                      {d.heure_retour ? ` — retour à ${d.heure_retour.slice(0, 5)}` : ""}
-                      {/* CHANGEMENT #2: Affichage du montant pour les avances */}
-                      {d.montant ? ` — ${d.montant}  ` : ""}
+                    <div className="mt-0.5 text-sm text-navy/85">
+                      {d.type === "avance"
+                        ? d.montant ? `${Number(d.montant).toLocaleString("fr-FR")} DT` : ""
+                        : <>
+                            {jourCourt(d.date_debut)}{d.date_debut !== d.date_fin ? ` → ${jourCourt(d.date_fin)}` : ""}
+                            {d.heure_sortie ? `, sortie à ${d.heure_sortie.slice(0, 5)}` : ""}
+                            {d.heure_retour ? `, retour à ${d.heure_retour.slice(0, 5)}` : ""}
+                            {nb > 0 && d.statut === "approuve" ? ` (${nb} j)` : ""}
+                          </>}
                     </div>
-                    {d.motif && <div className="text-sm mt-1">{d.motif}</div>}
-                    {d.commentaire_admin && <div className="text-sm text-muted-foreground italic mt-1">Réponse admin : {d.commentaire_admin}</div>}
+                    {d.motif && <p className="mt-1 text-sm text-muted-foreground">{d.motif}</p>}
+                    {d.commentaire_admin && (
+                      <p className="mt-2 rounded-lg bg-muted/70 px-3 py-2 text-sm text-navy/90">
+                        <span className="text-muted-foreground">Réponse : </span>{d.commentaire_admin}
+                      </p>
+                    )}
+                    <div className="mt-1 text-xs text-muted-foreground">Envoyée {depuis(d.created_at)}</div>
                   </div>
                   {d.statut === "en_attente" && (
-                    <Button variant="ghost" size="sm" onClick={() => supprimer(d.id)}>Annuler</Button>
+                    <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={() => supprimer(d.id)}>
+                      Annuler
+                    </Button>
                   )}
-                </div>
-              ))}
-            </div>
-          )}
-        </CardContent>
-      </Card>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </Panel>
 
-      <Card>
-        <CardHeader><CardTitle>Justificatifs maladie</CardTitle></CardHeader>
-        <CardContent>
-          {justifs.length === 0 ? (
-            <p className="text-center text-muted-foreground py-8">Aucun justificatif.</p>
-          ) : (
-            <div className="grid sm:grid-cols-2 gap-3">
-              {justifs.map((j) => (
-                <div key={j.id} className="p-4 rounded-md border">
-                  <div className="flex items-center justify-between mb-2">
-                    <span className="font-medium">{formatDateFR(j.date_concernee)}</span>
-                    <StatusBadge s={j.statut} />
-                  </div>
-                  {/* CHANGEMENT #3: Affichage du motif (obligatoire) */}
-                  {j.motif && <div className="text-sm mt-1">{j.motif}</div>}
-                  {/* CHANGEMENT #3: Image optionnelle - affichage conditionnel */}
-                  {j.image_url && <SignedImage path={j.image_url} bucket="justificatifs-maladie" />}
-                  {j.commentaire_admin && <div className="text-sm text-muted-foreground italic mt-2">{j.commentaire_admin}</div>}
+      <Panel title="Justificatifs maladie">
+        {justifs.length === 0 ? (
+          <EmptyState icon={Stethoscope} title="Aucun justificatif envoyé">
+            Après un arrêt maladie, envoyez votre certificat avec « Justificatif maladie ».
+          </EmptyState>
+        ) : (
+          <div className="grid gap-3 sm:grid-cols-2">
+            {justifs.map((j) => (
+              <div key={j.id} className="rounded-xl border p-4">
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <span className="font-medium text-navy">{majuscule(jourCourt(j.date_concernee))}</span>
+                  <StatusPill statut={j.statut} />
                 </div>
-              ))}
-            </div>
-          )}
-        </CardContent>
-      </Card>
+                {j.motif && <div className="text-sm text-muted-foreground">{j.motif}</div>}
+                {j.image_url && <SignedImage path={j.image_url} bucket="justificatifs-maladie" />}
+                {j.commentaire_admin && <p className="mt-2 rounded-lg bg-muted/70 px-3 py-2 text-sm">{j.commentaire_admin}</p>}
+              </div>
+            ))}
+          </div>
+        )}
+      </Panel>
     </div>
   );
-}
-
-function StatusBadge({ s }: { s: string }) {
-  if (s === "en_attente") return <Badge className="statut-retard border"><Clock className="w-3 h-3 mr-1" />{DEMANDE_STATUT_LABELS[s]}</Badge>;
-  if (s === "approuve") return <Badge className="statut-present border"><FileCheck className="w-3 h-3 mr-1" />{DEMANDE_STATUT_LABELS[s]}</Badge>;
-  return <Badge className="statut-absent border"><XCircle className="w-3 h-3 mr-1" />{DEMANDE_STATUT_LABELS[s]}</Badge>;
 }
 
 function SignedImage({ path, bucket }: { path: string; bucket: string }) {

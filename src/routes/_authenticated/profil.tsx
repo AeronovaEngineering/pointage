@@ -1,32 +1,29 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
+import { Camera, Eye, EyeOff, LogOut, Pencil } from "lucide-react";
+import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
-import { fetchCurrentUser, initials } from "@/lib/current-user";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { fetchCurrentUser } from "@/lib/current-user";
+import { formatDateFR } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-import { Badge } from "@/components/ui/badge";
-import { Separator } from "@/components/ui/separator";
-import { 
-  Upload, Shield, Eye, EyeOff, Key, CheckCircle, LogOut,
-  Phone, MapPin, Mail, Calendar, Building, Briefcase, User,
-  MessageCircle, Edit2, Save, X
-} from "lucide-react";
-import { toast } from "sonner";
-import { useNavigate } from "@tanstack/react-router";
+import { PageHeader, Panel, UserAvatar } from "@/components/v2/ui";
 
 export const Route = createFileRoute("/_authenticated/profil")({
   component: ProfilPage,
 });
 
+// Ce que chacun peut modifier lui-même. L'identité et le poste sont gérés par
+// l'administration (verrou aussi côté base, migration 20261202100000).
+type Coordonnees = { telephone: string; adresse: string; date_naissance: string };
+type Identite = { prenom: string; nom: string; poste: string; departement: string };
+
 function ProfilPage() {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const { data: user } = useQuery({ queryKey: ["current-user"], queryFn: fetchCurrentUser });
-
   const { data: profile } = useQuery({
     queryKey: ["profile-full", user?.id],
     enabled: !!user,
@@ -36,405 +33,299 @@ function ProfilPage() {
     },
   });
 
-  const [form, setForm] = useState<any>({});
-  const [password, setPassword] = useState("");
-  const [showPassword, setShowPassword] = useState(false);
+  const [edition, setEdition] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [isEditing, setIsEditing] = useState(false);
+  const [coord, setCoord] = useState<Coordonnees>({ telephone: "", adresse: "", date_naissance: "" });
+  const [ident, setIdent] = useState<Identite>({ prenom: "", nom: "", poste: "", departement: "" });
+  const [password, setPassword] = useState("");
+  const [password2, setPassword2] = useState("");
+  const [voirMdp, setVoirMdp] = useState(false);
 
-  useEffect(() => { 
-    if (profile) setForm(profile); 
+  const reinitialiser = (p: any) => {
+    setCoord({
+      telephone: p?.telephone ?? "",
+      adresse: p?.adresse ?? "",
+      date_naissance: p?.date_naissance ?? "",
+    });
+    setIdent({
+      prenom: p?.prenom ?? "",
+      nom: p?.nom ?? "",
+      poste: p?.poste ?? "",
+      departement: p?.departement ?? "",
+    });
+  };
+  useEffect(() => {
+    if (profile) reinitialiser(profile);
   }, [profile]);
 
-  const save = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const rafraichir = () => {
+    qc.invalidateQueries({ queryKey: ["current-user"] });
+    qc.invalidateQueries({ queryKey: ["profile-full"] });
+  };
+
+  if (!user || !profile) return null;
+  const isAdmin = user.role === "admin";
+
+  const enregistrer = async () => {
     setSaving(true);
-    
-    const { error } = await supabase.from("profiles").update({
-      nom: form.nom, 
-      prenom: form.prenom, 
-      telephone: form.telephone, 
-      adresse: form.adresse,
-      poste: form.poste,
-      departement: form.departement,
-      whatsapp: form.whatsapp,
-      date_naissance: form.date_naissance,
-    }).eq("id", user!.id);
-    
+    const maj: {
+      telephone: string | null;
+      adresse: string | null;
+      date_naissance: string | null;
+      prenom?: string;
+      nom?: string;
+      poste?: string | null;
+      departement?: string | null;
+    } = {
+      telephone: coord.telephone.trim() || null,
+      adresse: coord.adresse.trim() || null,
+      date_naissance: coord.date_naissance || null,
+    };
+    if (isAdmin) {
+      maj.prenom = ident.prenom.trim();
+      maj.nom = ident.nom.trim();
+      maj.poste = ident.poste.trim() || null;
+      maj.departement = ident.departement.trim() || null;
+    }
+    const { error } = await supabase.from("profiles").update(maj).eq("id", user.id);
     setSaving(false);
     if (error) return toast.error(error.message);
-    toast.success("✅ Profil mis à jour avec succès !");
-    setIsEditing(false);
-    qc.invalidateQueries({ queryKey: ["current-user"] });
-    qc.invalidateQueries({ queryKey: ["profile-full"] });
+    toast.success("Profil enregistré");
+    setEdition(false);
+    rafraichir();
   };
 
-  const changerMDP = async () => {
-    if (!password) return toast.error("Saisissez un mot de passe");
-    if (password.length < 6) return toast.error("Minimum 6 caractères");
-    const { error } = await supabase.auth.updateUser({ password });
-    if (error) return toast.error(error.message);
-    toast.success("🔐 Mot de passe mis à jour avec succès !");
-    setPassword("");
-  };
-
-  const uploadPhoto = async (file: File) => {
+  const changerPhoto = async (file: File) => {
     const ext = file.name.split(".").pop();
-    const path = `${user!.id}/avatar-${Date.now()}.${ext}`;
+    const path = `${user.id}/avatar-${Date.now()}.${ext}`;
     const { error } = await supabase.storage.from("photos-profil").upload(path, file, { upsert: true });
     if (error) return toast.error(error.message);
-    const { data: signed } = await supabase.storage.from("photos-profil").createSignedUrl(path, 60 * 60 * 24 * 365);
-    await supabase.from("profiles").update({ photo_url: signed?.signedUrl }).eq("id", user!.id);
-    toast.success("🖼️ Photo mise à jour avec succès !");
-    qc.invalidateQueries({ queryKey: ["current-user"] });
-    qc.invalidateQueries({ queryKey: ["profile-full"] });
+    const { data: signed } = await supabase.storage
+      .from("photos-profil")
+      .createSignedUrl(path, 60 * 60 * 24 * 365);
+    const { error: e2 } = await supabase
+      .from("profiles")
+      .update({ photo_url: signed?.signedUrl })
+      .eq("id", user.id);
+    if (e2) return toast.error(e2.message);
+    toast.success("Photo mise à jour");
+    rafraichir();
   };
 
-  const handleLogout = async () => {
+  const changerMotDePasse = async () => {
+    if (password.length < 8) return toast.error("Au moins 8 caractères");
+    if (password !== password2) return toast.error("Les deux mots de passe ne sont pas identiques");
+    const { error } = await supabase.auth.updateUser({ password });
+    if (error) return toast.error(error.message);
+    toast.success("Mot de passe modifié");
+    setPassword("");
+    setPassword2("");
+  };
+
+  const seDeconnecter = async () => {
     await supabase.auth.signOut();
     navigate({ to: "/" });
   };
 
-  if (!user || !profile) return null;
-
-  const isAdmin = user.role === "admin";
+  const poste = [profile.poste, profile.departement].filter(Boolean).join(", ");
 
   return (
-    <div className="space-y-6 max-w-3xl">
-      {/* ===== EN-TÊTE ===== */}
-      <div className="flex items-center justify-between flex-wrap gap-4">
-        <div>
-          <h1 className="text-2xl md:text-3xl font-semibold flex items-center gap-2">
-            {isAdmin && <Shield className="w-6 h-6 text-primary" />}
-            Mon profil
-          </h1>
-          <p className="text-muted-foreground">
-            {isAdmin ? "Gérez vos informations administrateur" : "Gérez vos informations personnelles"}
-          </p>
-        </div>
-        <div className="flex items-center gap-2 flex-wrap">
-          <Badge variant={isAdmin ? "default" : "outline"}>
-            {isAdmin ? "Administrateur" : "Employé"}
-          </Badge>
-          <Button variant="ghost" size="sm" onClick={handleLogout} className="text-destructive hover:text-destructive">
-            <LogOut className="w-4 h-4" />
+    <div className="max-w-3xl space-y-6">
+      <PageHeader
+        title="Mon profil"
+        description="Vos coordonnées et votre mot de passe."
+        actions={
+          <Button variant="outline" onClick={seDeconnecter}>
+            <LogOut className="h-4 w-4" />
+            Se déconnecter
           </Button>
+        }
+      />
+
+      {/* Identité */}
+      <section className="flex flex-col gap-4 rounded-2xl border bg-card p-4 sm:flex-row sm:items-center sm:p-5">
+        <div className="relative w-fit">
+          <UserAvatar user={profile} size="xl" ring />
+          <input
+            type="file"
+            id="photo"
+            hidden
+            accept="image/*"
+            onChange={(e) => e.target.files?.[0] && changerPhoto(e.target.files[0])}
+          />
+          <label
+            htmlFor="photo"
+            title="Changer la photo"
+            className="absolute -bottom-1 -right-1 inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border bg-card text-navy shadow-sm hover:bg-secondary"
+          >
+            <Camera className="h-4 w-4" />
+            <span className="sr-only">Changer la photo</span>
+          </label>
         </div>
-      </div>
-
-      {/* ===== PHOTO & IDENTITÉ ===== */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <User className="w-4 h-4" />
-            Photo et identité
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="flex items-center gap-6">
-          <Avatar className="w-24 h-24 border-2 border-muted">
-            <AvatarImage src={profile.photo_url ?? undefined} />
-            <AvatarFallback className="text-2xl">{initials(user)}</AvatarFallback>
-          </Avatar>
-          <div>
-            <div className="text-xl font-semibold">
-              {profile.prenom} {profile.nom}
-            </div>
-            <div className="text-muted-foreground">
-              {profile.poste || (isAdmin ? "Administrateur" : "Poste non défini")}
-            </div>
-            <div className="mt-2">
-              <input type="file" id="photo" hidden accept="image/*" onChange={(e) => e.target.files?.[0] && uploadPhoto(e.target.files[0])} />
-              <Button asChild variant="outline" size="sm">
-                <label htmlFor="photo" className="cursor-pointer">
-                  <Upload className="w-4 h-4 mr-2" />Changer
-                </label>
-              </Button>
-            </div>
+        <div className="min-w-0 flex-1">
+          <div className="text-xl font-semibold text-navy">
+            {profile.prenom} {profile.nom}
           </div>
-        </CardContent>
-      </Card>
+          <div className="text-muted-foreground">
+            {poste || (isAdmin ? "Administrateur" : "Poste non renseigné")}
+          </div>
+        </div>
+        <div className="text-sm sm:text-right">
+          <div className="text-muted-foreground">Dans l'équipe depuis</div>
+          <div className="font-medium text-navy">
+            {profile.date_embauche ? formatDateFR(profile.date_embauche, "numeric") : "—"}
+          </div>
+        </div>
+      </section>
 
-      {/* ===== INFORMATIONS PERSONNELLES ===== */}
-      <Card>
-        <CardHeader className="flex flex-row items-center justify-between">
-          <CardTitle className="flex items-center gap-2">
-            <User className="w-4 h-4" />
-            Informations personnelles
-          </CardTitle>
-          {!isEditing ? (
-            <Button variant="outline" size="sm" onClick={() => setIsEditing(true)}>
-              <Edit2 className="w-4 h-4 mr-2" />
-              Modifier
-            </Button>
-          ) : (
-            <div className="flex gap-2">
-              <Button variant="ghost" size="sm" onClick={() => {
-                setIsEditing(false);
-                setForm(profile);
-              }}>
-                <X className="w-4 h-4 mr-1" />
+      {/* Coordonnées (modifiables) */}
+      <Panel
+        title="Coordonnées"
+        description="Vous pouvez les modifier vous-même."
+        actions={
+          edition ? (
+            <>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  reinitialiser(profile);
+                  setEdition(false);
+                }}
+              >
                 Annuler
               </Button>
-              <Button variant="outline" size="sm" onClick={save} disabled={saving}>
-                <Save className="w-4 h-4 mr-1" />
-                {saving ? "Enregistrement..." : "Enregistrer"}
+              <Button size="sm" onClick={enregistrer} disabled={saving}>
+                {saving ? "Enregistrement…" : "Enregistrer"}
               </Button>
-            </div>
-          )}
-        </CardHeader>
-        <CardContent>
-          <form className="space-y-4">
-            {/* Prénom & Nom */}
-            <div className="grid grid-cols-2 gap-4">
-              <div className="space-y-2">
-                <Label>Prénom</Label>
-                <Input 
-                  value={form.prenom ?? ""} 
-                  onChange={(e) => setForm({ ...form, prenom: e.target.value })}
-                  disabled={!isEditing}
-                  className={!isEditing ? "bg-muted/30" : ""}
-                />
-              </div>
-              <div className="space-y-2">
-                <Label>Nom</Label>
-                <Input 
-                  value={form.nom ?? ""} 
-                  onChange={(e) => setForm({ ...form, nom: e.target.value })}
-                  disabled={!isEditing}
-                  className={!isEditing ? "bg-muted/30" : ""}
-                />
-              </div>
-            </div>
-
-            {/* Email (non modifiable) */}
-            <div className="space-y-2">
-              <Label className="flex items-center gap-2">
-                <Mail className="w-4 h-4" />
-                Email
-              </Label>
-              <Input value={profile.email} disabled className="bg-muted/50" />
-              <p className="text-xs text-muted-foreground">L'email ne peut pas être modifié</p>
-            </div>
-
-            {/* Téléphone */}
-            <div className="space-y-2">
-              <Label className="flex items-center gap-2">
-                <Phone className="w-4 h-4" />
-                Téléphone
-              </Label>
-              <Input 
-                value={form.telephone ?? ""} 
-                onChange={(e) => setForm({ ...form, telephone: e.target.value })}
-                disabled={!isEditing}
+            </>
+          ) : (
+            <Button variant="outline" size="sm" onClick={() => setEdition(true)}>
+              <Pencil className="h-4 w-4" />
+              Modifier
+            </Button>
+          )
+        }
+      >
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Champ label="Téléphone">
+            {edition ? (
+              <Input
+                value={coord.telephone}
+                onChange={(e) => setCoord({ ...coord, telephone: e.target.value })}
                 placeholder="+216 00 000 000"
-                className={!isEditing ? "bg-muted/30" : ""}
+                inputMode="tel"
               />
-            </div>
-
-            {/* WhatsApp */}
-            <div className="space-y-2">
-              <Label className="flex items-center gap-2">
-                <MessageCircle className="w-4 h-4 text-green-500" />
-                WhatsApp
-              </Label>
-              <Input 
-                value={form.whatsapp ?? ""} 
-                onChange={(e) => setForm({ ...form, whatsapp: e.target.value })}
-                disabled={!isEditing}
-                placeholder="+216 00 000 000"
-                className={!isEditing ? "bg-muted/30" : ""}
-              />
-            </div>
-
-            {/* Adresse */}
-            <div className="space-y-2">
-              <Label className="flex items-center gap-2">
-                <MapPin className="w-4 h-4" />
-                Adresse
-              </Label>
-              <Input 
-                value={form.adresse ?? ""} 
-                onChange={(e) => setForm({ ...form, adresse: e.target.value })}
-                disabled={!isEditing}
-                placeholder="Votre adresse complète"
-                className={!isEditing ? "bg-muted/30" : ""}
-              />
-            </div>
-
-            {/* Date de naissance */}
-            <div className="space-y-2">
-              <Label className="flex items-center gap-2">
-                <Calendar className="w-4 h-4" />
-                Date de naissance
-              </Label>
-              <Input 
+            ) : (
+              <Valeur>{profile.telephone}</Valeur>
+            )}
+          </Champ>
+          <Champ label="Date de naissance">
+            {edition ? (
+              <Input
                 type="date"
-                value={form.date_naissance ?? ""} 
-                onChange={(e) => setForm({ ...form, date_naissance: e.target.value })}
-                disabled={!isEditing}
-                className={!isEditing ? "bg-muted/30" : ""}
+                value={coord.date_naissance}
+                onChange={(e) => setCoord({ ...coord, date_naissance: e.target.value })}
               />
-            </div>
-
-            {/* Poste & Département - Admin seulement */}
-            {isAdmin && (
-              <div className="grid grid-cols-2 gap-4 pt-2 border-t">
-                <div className="space-y-2">
-                  <Label className="flex items-center gap-2">
-                    <Briefcase className="w-4 h-4" />
-                    Poste
-                  </Label>
-                  <Input 
-                    value={form.poste ?? "Administrateur"} 
-                    onChange={(e) => setForm({ ...form, poste: e.target.value })}
-                    disabled={!isEditing}
-                    className={!isEditing ? "bg-muted/30" : ""}
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label className="flex items-center gap-2">
-                    <Building className="w-4 h-4" />
-                    Département
-                  </Label>
-                  <Input 
-                    value={form.departement ?? "Administration"} 
-                    onChange={(e) => setForm({ ...form, departement: e.target.value })}
-                    disabled={!isEditing}
-                    className={!isEditing ? "bg-muted/30" : ""}
-                  />
-                </div>
-              </div>
+            ) : (
+              <Valeur>{profile.date_naissance ? formatDateFR(profile.date_naissance, "numeric") : null}</Valeur>
             )}
-
-            {/* Poste & Département - Employés (lecture seule) */}
-            {!isAdmin && (
-              <div className="grid grid-cols-2 gap-4 pt-2 border-t">
-                <div className="space-y-2">
-                  <Label className="flex items-center gap-2">
-                    <Briefcase className="w-4 h-4" />
-                    Poste
-                  </Label>
-                  <Input value={profile.poste ?? "—"} disabled className="bg-muted/30" />
-                </div>
-                <div className="space-y-2">
-                  <Label className="flex items-center gap-2">
-                    <Building className="w-4 h-4" />
-                    Département
-                  </Label>
-                  <Input value={profile.departement ?? "—"} disabled className="bg-muted/30" />
-                </div>
-              </div>
+          </Champ>
+          <Champ label="Adresse" className="sm:col-span-2">
+            {edition ? (
+              <Input
+                value={coord.adresse}
+                onChange={(e) => setCoord({ ...coord, adresse: e.target.value })}
+                placeholder="Rue, ville"
+              />
+            ) : (
+              <Valeur>{profile.adresse}</Valeur>
             )}
+          </Champ>
+        </div>
+      </Panel>
 
-            {!isEditing && (
-              <div className="text-sm text-muted-foreground flex items-center gap-2">
-                <span>🔒</span>
-                {isAdmin ? "Cliquez sur 'Modifier' pour changer vos informations" : "Certaines informations sont gérées par l'administrateur"}
-              </div>
-            )}
-          </form>
-        </CardContent>
-      </Card>
+      {/* Identité et poste */}
+      <Panel
+        title="Identité et poste"
+        description={
+          isAdmin
+            ? "Modifiables avec le bouton « Modifier » ci-dessus."
+            : "Gérés par l'administration. Pour un changement, adressez-vous à votre responsable."
+        }
+      >
+        <div className="grid gap-4 sm:grid-cols-2">
+          {(
+            [
+              ["prenom", "Prénom"],
+              ["nom", "Nom"],
+              ["poste", "Poste"],
+              ["departement", "Département"],
+            ] as const
+          ).map(([k, label]) => (
+            <Champ key={k} label={label}>
+              {isAdmin && edition ? (
+                <Input value={ident[k]} onChange={(e) => setIdent({ ...ident, [k]: e.target.value })} />
+              ) : (
+                <Valeur>{profile[k]}</Valeur>
+              )}
+            </Champ>
+          ))}
+          <Champ label="Email">
+            <Valeur>{profile.email}</Valeur>
+          </Champ>
+        </div>
+      </Panel>
 
-      {/* ===== CHANGER LE MOT DE PASSE ===== */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <Key className="w-5 h-5" />
-            Sécurité
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          <div className="space-y-2">
-            <Label>Nouveau mot de passe</Label>
+      {/* Mot de passe */}
+      <Panel title="Mot de passe">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Champ label="Nouveau mot de passe">
             <div className="relative">
-              <Input 
-                type={showPassword ? "text" : "password"} 
-                value={password} 
-                onChange={(e) => setPassword(e.target.value)} 
-                minLength={6} 
-                placeholder="Min. 6 caractères"
+              <Input
+                type={voirMdp ? "text" : "password"}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="8 caractères minimum"
+                autoComplete="new-password"
                 className="pr-10"
               />
               <button
                 type="button"
-                onClick={() => setShowPassword(!showPassword)}
+                onClick={() => setVoirMdp(!voirMdp)}
+                aria-label={voirMdp ? "Masquer" : "Afficher"}
                 className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
               >
-                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                {voirMdp ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
               </button>
             </div>
-          </div>
-          <Button onClick={changerMDP} variant="outline" disabled={!password}>
-            Mettre à jour le mot de passe
-          </Button>
-          <p className="text-xs text-muted-foreground">
-            🔐 Utilisez un mot de passe fort et unique
-          </p>
-        </CardContent>
-      </Card>
-
-      {/* ===== STATUT ADMIN ===== */}
-      {isAdmin && (
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <Shield className="w-5 h-5" />
-              Informations administrateur
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="grid gap-3 grid-cols-2 text-sm">
-              <div>
-                <span className="text-muted-foreground">Rôle</span>
-                <p className="font-medium flex items-center gap-1">
-                  <CheckCircle className="w-3 h-3 text-green-500" />
-                  Administrateur
-                </p>
-              </div>
-              <div>
-                <span className="text-muted-foreground">Accès</span>
-                <p className="font-medium text-primary">Total</p>
-              </div>
-              <div>
-                <span className="text-muted-foreground">Compte créé</span>
-                <p className="font-medium">
-                  {profile.created_at 
-                    ? new Date(profile.created_at).toLocaleDateString("fr-FR", {
-                        day: "2-digit",
-                        month: "2-digit",
-                        year: "2-digit",
-                        hour: "2-digit",
-                        minute: "2-digit"
-                      })
-                    : "—"}
-                </p>
-              </div>
-              <div>
-                <span className="text-muted-foreground">Statut</span>
-                <p className="font-medium text-green-600 flex items-center gap-1">
-                  <CheckCircle className="w-3 h-3" />
-                  Actif
-                </p>
-              </div>
-            </div>
-
-            <Separator className="my-4" />
-            
-            <div className="flex items-center justify-between text-sm">
-              <span className="text-muted-foreground">Actions rapides</span>
-              <div className="flex gap-2">
-                <Button variant="outline" size="sm" asChild>
-                  <a href="/admin/employes">👥 Gérer les employés</a>
-                </Button>
-                <Button variant="outline" size="sm" asChild>
-                  <a href="/admin/dashboard">📊 Tableau de bord</a>
-                </Button>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-      )}
+          </Champ>
+          <Champ label="Confirmer">
+            <Input
+              type={voirMdp ? "text" : "password"}
+              value={password2}
+              onChange={(e) => setPassword2(e.target.value)}
+              autoComplete="new-password"
+            />
+          </Champ>
+        </div>
+        <Button className="mt-4" variant="outline" onClick={changerMotDePasse} disabled={!password || !password2}>
+          Changer le mot de passe
+        </Button>
+      </Panel>
     </div>
   );
+}
+
+function Champ({ label, className, children }: { label: string; className?: string; children: React.ReactNode }) {
+  return (
+    <div className={className}>
+      <Label className="mb-1.5 block text-xs font-normal text-muted-foreground">{label}</Label>
+      {children}
+    </div>
+  );
+}
+
+function Valeur({ children }: { children: React.ReactNode }) {
+  return <div className="min-h-9 py-1.5 font-medium text-navy">{children || <span className="text-muted-foreground font-normal">—</span>}</div>;
 }

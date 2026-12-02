@@ -26,6 +26,8 @@ export interface FichePaie {
   montant_primes: number;
   montant_deductions: number;
   net_a_payer: number;
+  /** Prime de repas versée sur la carte Pluxee (hors net à payer). */
+  prime_repas?: number | null;
   solde_conge: number;
   droit_conge: number;
   taux_journalier: number;

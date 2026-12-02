@@ -44,7 +44,8 @@ function AuthPage() {
 
       navigate({ to: "/dashboard" });
     } catch (error: any) {
-      toast.error(error.message);
+      const m = String(error?.message ?? "");
+      toast.error(/invalid login credentials/i.test(m) ? "Email ou mot de passe incorrect." : /email not confirmed/i.test(m) ? "Compte pas encore confirmé. Contactez l'administration." : m);
     } finally {
       setLoading(false);
     }
@@ -58,7 +59,7 @@ function AuthPage() {
         redirectTo: window.location.origin + "/reset-password",
       });
       if (error) throw error;
-      toast.success("Lien envoyé, vérifiez votre boîte mail");
+      toast.success("Lien envoyé. Vérifiez votre boîte mail.");
       setResetMode(false);
     } catch (error: any) {
       toast.error(error.message);
@@ -68,76 +69,83 @@ function AuthPage() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center p-6">
-      <div className="w-full max-w-md space-y-4 card-elevated p-6">
-        <div className="text-center">
-          <h1 className="text-2xl font-bold">Pointage Pro</h1>
-          <p className="text-sm text-muted-foreground mt-1">
-            {resetMode ? "Réinitialisation du mot de passe" : "Connexion"}
+    <div className="min-h-screen grid lg:grid-cols-[1.05fr_1fr] bg-background">
+      {/* Panneau de marque */}
+      <aside className="relative overflow-hidden bg-navy-deep text-white px-6 pt-10 pb-8 lg:p-14 flex flex-col justify-between">
+        <div className="pointer-events-none absolute -right-24 -top-24 h-[28rem] w-[28rem] rounded-full border border-gold/20" aria-hidden />
+        <div className="pointer-events-none absolute -right-8 -top-8 h-72 w-72 rounded-full border border-gold/15" aria-hidden />
+        <div className="pointer-events-none absolute right-24 top-24 h-24 w-24 rounded-full border border-gold/25" aria-hidden />
+        <div className="relative flex items-center gap-3">
+          <LogoMarque />
+        </div>
+        <div className="relative mt-10 lg:mt-0 max-w-md">
+          <h1 className="text-[2rem] lg:text-[2.75rem] font-semibold leading-[1.08] tracking-[-0.03em]">
+            Votre journée, en un geste.
+          </h1>
+          <p className="mt-4 text-white/70 lg:text-lg">
+            Pointage, congés, demandes et fiches de paie de l'équipe Aeronova Engineering, au même endroit.
           </p>
         </div>
+        <div className="relative mt-8 hidden lg:block text-sm text-white/45">Raoued, Ariana</div>
+      </aside>
 
-        {!resetMode ? (
-          <form onSubmit={handleSignIn} className="space-y-4">
-            <div className="space-y-2">
-              <Label htmlFor="email">Email</Label>
-              <Input
-                id="email"
-                type="email"
-                placeholder="exemple@email.com"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                required
-              />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="password">Mot de passe</Label>
-              <Input
-                id="password"
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                required
-              />
-            </div>
-            <Button type="submit" className="w-full" disabled={loading}>
-              {loading ? "Connexion..." : "Se connecter"}
-            </Button>
-            <button
-              type="button"
-              onClick={() => setResetMode(true)}
-              className="w-full text-sm text-muted-foreground hover:text-primary transition-colors"
-            >
-              Mot de passe oublié ?
-            </button>
-          </form>
-        ) : (
-          <form onSubmit={handleResetPassword} className="space-y-4">
-            <div className="space-y-2">
-              <Label htmlFor="reset-email">Email</Label>
-              <Input
-                id="reset-email"
-                type="email"
-                placeholder="exemple@email.com"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                required
-              />
-            </div>
-            <Button type="submit" className="w-full" disabled={loading}>
-              {loading ? "Envoi..." : "Envoyer le lien"}
-            </Button>
-            <button
-              type="button"
-              onClick={() => setResetMode(false)}
-              className="w-full text-sm text-muted-foreground hover:text-primary transition-colors"
-            >
-              Retour
-            </button>
-          </form>
-        )}
-      </div>
+      {/* Formulaire */}
+      <main className="flex items-start lg:items-center justify-center px-6 py-10 lg:py-0">
+        <div className="w-full max-w-sm">
+          <h2 className="text-2xl font-semibold tracking-tight text-navy">
+            {resetMode ? "Mot de passe oublié" : "Connexion"}
+          </h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {resetMode
+              ? "Saisissez votre email : nous vous envoyons un lien pour choisir un nouveau mot de passe."
+              : "Avec l'email et le mot de passe fournis par l'administration."}
+          </p>
+
+          {!resetMode ? (
+            <form onSubmit={handleSignIn} className="mt-8 space-y-4">
+              <div className="space-y-1.5">
+                <Label htmlFor="email">Email</Label>
+                <Input id="email" type="email" autoComplete="email" placeholder="prenom@aeronova.tn" className="h-11" value={email} onChange={(e) => setEmail(e.target.value)} required />
+              </div>
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <Label htmlFor="password">Mot de passe</Label>
+                  <button type="button" onClick={() => setResetMode(true)} className="text-xs text-muted-foreground hover:text-navy">
+                    Mot de passe oublié ?
+                  </button>
+                </div>
+                <Input id="password" type="password" autoComplete="current-password" className="h-11" value={password} onChange={(e) => setPassword(e.target.value)} required />
+              </div>
+              <Button type="submit" className="h-11 w-full text-base" disabled={loading}>
+                {loading ? "Connexion…" : "Se connecter"}
+              </Button>
+            </form>
+          ) : (
+            <form onSubmit={handleResetPassword} className="mt-8 space-y-4">
+              <div className="space-y-1.5">
+                <Label htmlFor="reset-email">Email</Label>
+                <Input id="reset-email" type="email" autoComplete="email" placeholder="prenom@aeronova.tn" className="h-11" value={email} onChange={(e) => setEmail(e.target.value)} required />
+              </div>
+              <Button type="submit" className="h-11 w-full" disabled={loading}>
+                {loading ? "Envoi…" : "Envoyer le lien"}
+              </Button>
+              <button type="button" onClick={() => setResetMode(false)} className="w-full text-sm text-muted-foreground hover:text-navy">
+                Retour à la connexion
+              </button>
+            </form>
+          )}
+        </div>
+      </main>
     </div>
+  );
+}
+
+function LogoMarque() {
+  const [ok, setOk] = useState(true);
+  return ok ? (
+    <img src="/logo.png" alt="Aeronova Engineering" className="h-14 w-auto" onError={() => setOk(false)} />
+  ) : (
+    <span className="text-xl font-semibold tracking-[0.04em]">Aeronova</span>
   );
 }
 

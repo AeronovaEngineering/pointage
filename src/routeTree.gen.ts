@@ -20,6 +20,7 @@ import { Route as AuthenticatedMesFichesPaieRouteImport } from './routes/_authen
 import { Route as AuthenticatedMesDemandesRouteImport } from './routes/_authenticated/mes-demandes'
 import { Route as AuthenticatedDashboardRouteImport } from './routes/_authenticated/dashboard'
 import { Route as AuthenticatedAdminQrCodeRouteImport } from './routes/_authenticated/admin.qr-code'
+import { Route as AuthenticatedAdminHeuresSupRouteImport } from './routes/_authenticated/admin.heures-sup'
 import { Route as AuthenticatedAdminFichesPaieRouteImport } from './routes/_authenticated/admin.fiches-paie'
 import { Route as AuthenticatedAdminFeriesRouteImport } from './routes/_authenticated/admin.feries'
 import { Route as AuthenticatedAdminEmployesRouteImport } from './routes/_authenticated/admin.employes'
@@ -85,6 +86,12 @@ const AuthenticatedAdminQrCodeRoute =
     path: '/admin/qr-code',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const AuthenticatedAdminHeuresSupRoute =
+  AuthenticatedAdminHeuresSupRouteImport.update({
+    id: '/admin/heures-sup',
+    path: '/admin/heures-sup',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedAdminFichesPaieRoute =
   AuthenticatedAdminFichesPaieRouteImport.update({
     id: '/admin/fiches-paie',
@@ -131,6 +138,7 @@ export interface FileRoutesByFullPath {
   '/admin/employes': typeof AuthenticatedAdminEmployesRoute
   '/admin/feries': typeof AuthenticatedAdminFeriesRoute
   '/admin/fiches-paie': typeof AuthenticatedAdminFichesPaieRoute
+  '/admin/heures-sup': typeof AuthenticatedAdminHeuresSupRoute
   '/admin/qr-code': typeof AuthenticatedAdminQrCodeRoute
 }
 export interface FileRoutesByTo {
@@ -148,6 +156,7 @@ export interface FileRoutesByTo {
   '/admin/employes': typeof AuthenticatedAdminEmployesRoute
   '/admin/feries': typeof AuthenticatedAdminFeriesRoute
   '/admin/fiches-paie': typeof AuthenticatedAdminFichesPaieRoute
+  '/admin/heures-sup': typeof AuthenticatedAdminHeuresSupRoute
   '/admin/qr-code': typeof AuthenticatedAdminQrCodeRoute
 }
 export interface FileRoutesById {
@@ -167,6 +176,7 @@ export interface FileRoutesById {
   '/_authenticated/admin/employes': typeof AuthenticatedAdminEmployesRoute
   '/_authenticated/admin/feries': typeof AuthenticatedAdminFeriesRoute
   '/_authenticated/admin/fiches-paie': typeof AuthenticatedAdminFichesPaieRoute
+  '/_authenticated/admin/heures-sup': typeof AuthenticatedAdminHeuresSupRoute
   '/_authenticated/admin/qr-code': typeof AuthenticatedAdminQrCodeRoute
 }
 export interface FileRouteTypes {
@@ -186,6 +196,7 @@ export interface FileRouteTypes {
     | '/admin/employes'
     | '/admin/feries'
     | '/admin/fiches-paie'
+    | '/admin/heures-sup'
     | '/admin/qr-code'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -203,6 +214,7 @@ export interface FileRouteTypes {
     | '/admin/employes'
     | '/admin/feries'
     | '/admin/fiches-paie'
+    | '/admin/heures-sup'
     | '/admin/qr-code'
   id:
     | '__root__'
@@ -221,6 +233,7 @@ export interface FileRouteTypes {
     | '/_authenticated/admin/employes'
     | '/_authenticated/admin/feries'
     | '/_authenticated/admin/fiches-paie'
+    | '/_authenticated/admin/heures-sup'
     | '/_authenticated/admin/qr-code'
   fileRoutesById: FileRoutesById
 }
@@ -310,6 +323,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAdminQrCodeRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/admin/heures-sup': {
+      id: '/_authenticated/admin/heures-sup'
+      path: '/admin/heures-sup'
+      fullPath: '/admin/heures-sup'
+      preLoaderRoute: typeof AuthenticatedAdminHeuresSupRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/admin/fiches-paie': {
       id: '/_authenticated/admin/fiches-paie'
       path: '/admin/fiches-paie'
@@ -360,6 +380,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedAdminEmployesRoute: typeof AuthenticatedAdminEmployesRoute
   AuthenticatedAdminFeriesRoute: typeof AuthenticatedAdminFeriesRoute
   AuthenticatedAdminFichesPaieRoute: typeof AuthenticatedAdminFichesPaieRoute
+  AuthenticatedAdminHeuresSupRoute: typeof AuthenticatedAdminHeuresSupRoute
   AuthenticatedAdminQrCodeRoute: typeof AuthenticatedAdminQrCodeRoute
 }
 
@@ -375,6 +396,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedAdminEmployesRoute: AuthenticatedAdminEmployesRoute,
   AuthenticatedAdminFeriesRoute: AuthenticatedAdminFeriesRoute,
   AuthenticatedAdminFichesPaieRoute: AuthenticatedAdminFichesPaieRoute,
+  AuthenticatedAdminHeuresSupRoute: AuthenticatedAdminHeuresSupRoute,
   AuthenticatedAdminQrCodeRoute: AuthenticatedAdminQrCodeRoute,
 }
 
