@@ -25,6 +25,7 @@ export const DEMANDE_STATUT_LABELS: Record<string, string> = {
   en_attente: "En attente",
   approuve: "Approuvée",
   refuse: "Refusée",
+  annule: "Annulée",
 };
 
 export const NOTIFICATION_TYPE_LABELS: Record<string, string> = {

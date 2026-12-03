@@ -19,6 +19,7 @@ import {
   fmtSolde,
   minutesRetard,
   estAbsentSansPointage,
+  fmtRetard,
   estJourRepos,
   premiersPointages,
   soldeJour,
@@ -287,7 +288,7 @@ export function EmployeeCalendar({
                       estRetard(pSel, data?.feries) ? COULEUR_RETARD : COULEUR_TOLERE,
                     )}
                   >
-                    +{minutesRetard(pSel)} min de retard
+                    +{fmtRetard(minutesRetard(pSel))} de retard
                   </span>
                 )}
                 {admin && soldeJour(pSel, todayISO) != null && !estJourRepos(pSel.date, data?.feries) && (

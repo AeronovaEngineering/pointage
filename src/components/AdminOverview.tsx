@@ -22,6 +22,7 @@ import {
   type PresenceDot,
 } from "@/components/v2/ui";
 import { cn } from "@/lib/utils";
+import { fmtRetard } from "@/lib/journee";
 
 type Etat = "present" | "pause" | "retard" | "parti" | "attendu" | "manquant" | "conge";
 
@@ -309,7 +310,7 @@ export function AdminOverview() {
                             : etat === "attendu"
                               ? "Pas encore pointé"
                             : etat === "retard" && p?.retard_minutes
-                              ? `Retard ${p.retard_minutes} min`
+                              ? `Retard ${fmtRetard(p.retard_minutes)}`
                               : undefined
                         }
                       />

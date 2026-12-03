@@ -1,4 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { confirmer } from "@/components/v2/confirmer";
+import { infoAnnulationConge } from "@/lib/journee";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
@@ -67,12 +69,27 @@ function MesDemandes() {
     },
   });
 
-  const supprimer = async (id: string) => {
-    if (!confirm("Annuler cette demande ?")) return;
-    const { error } = await supabase.from("demandes").delete().eq("id", id);
+  const aujourdhui = new Date().toLocaleDateString("en-CA", { timeZone: "Africa/Tunis" });
+  // Annulable : en attente, ou congé / absence approuvé qui n'a pas encore commencé
+  const annulable = (d: any) =>
+    d.statut === "en_attente" ||
+    (d.statut === "approuve" &&
+      (d.type === "conge_annuel" || d.type === "absence_exceptionnelle") &&
+      d.date_fin >= aujourdhui);
+
+  const annuler = async (d: any) => {
+    const info = d.statut === "approuve" ? infoAnnulationConge(d) : null;
+    const ok = await confirmer(
+      info
+        ? { titre: info.titre, texte: info.texte, ok: info.ok, danger: true }
+        : { titre: "Annuler cette demande ?", ok: "Annuler la demande", danger: true },
+    );
+    if (!ok) return;
+    const { error } = await supabase.rpc("annuler_demande" as any, { _demande_id: d.id });
     if (error) return toast.error(error.message);
-    toast.success("Demande annulée");
+    toast.success(info?.enCours ? "Congé arrêté, jours restants rendus" : "Demande annulée");
     qc.invalidateQueries({ queryKey: ["mes-demandes"] });
+    qc.invalidateQueries({ queryKey: ["solde"] });
   };
 
   if (!user) return <PageSkeleton metrics={3} />;
@@ -90,7 +107,7 @@ function MesDemandes() {
         description="Congés, sorties, absences, avances et justificatifs maladie."
         actions={
           <div className="grid grid-cols-2 sm:flex gap-2 w-full sm:w-auto [&_button]:w-full">
-            <NouvelleDemandeDialog userId={user.id} onDone={() => qc.invalidateQueries({ queryKey: ["mes-demandes"] })} />
+            <NouvelleDemandeDialog userId={user.id} solde={solde} onDone={() => qc.invalidateQueries({ queryKey: ["mes-demandes"] })} />
             <NouveauJustifDialog userId={user.id} onDone={() => qc.invalidateQueries({ queryKey: ["mes-justifs"] })} />
           </div>
         }
@@ -132,6 +149,7 @@ function MesDemandes() {
                         ? d.montant ? `${Number(d.montant).toLocaleString("fr-FR")} DT` : ""
                         : <>
                             {jourCourt(d.date_debut)}{d.date_debut !== d.date_fin ? ` → ${jourCourt(d.date_fin)}` : ""}
+                            {(d as any).demi_journee ? `, demi-journée (${DEMI_LABEL[(d as any).demi_journee] ?? ""})` : ""}
                             {d.heure_sortie ? `, sortie à ${d.heure_sortie.slice(0, 5)}` : ""}
                             {d.heure_retour ? `, retour à ${d.heure_retour.slice(0, 5)}` : ""}
                             {nb > 0 && d.statut === "approuve" ? ` (${nb} j)` : ""}
@@ -145,8 +163,8 @@ function MesDemandes() {
                     )}
                     <div className="mt-1 text-xs text-muted-foreground">Envoyée {depuis(d.created_at)}</div>
                   </div>
-                  {d.statut === "en_attente" && (
-                    <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={() => supprimer(d.id)}>
+                  {annulable(d) && (
+                    <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={() => annuler(d)}>
                       Annuler
                     </Button>
                   )}
@@ -194,9 +212,14 @@ function SignedImage({ path, bucket }: { path: string; bucket: string }) {
   return <a href={data} target="_blank" rel="noopener"><img src={data} alt="justificatif" className="rounded max-h-40 object-cover w-full" /></a>;
 }
 
-function NouvelleDemandeDialog({ userId, onDone }: { userId: string; onDone: () => void }) {
+const DEMI_LABEL: Record<string, string> = { matin: "matin", apres_midi: "après-midi" };
+
+function NouvelleDemandeDialog({ userId, solde, onDone }: { userId: string; solde?: number; onDone: () => void }) {
+  type TypeDemande = "conge_annuel" | "sortie_anticipee" | "absence_exceptionnelle" | "avance";
   const [open, setOpen] = useState(false);
-  const [type, setType] = useState<"conge_annuel" | "sortie_anticipee" | "absence_exceptionnelle" | "avance">("conge_annuel");
+  const [type, setType] = useState<TypeDemande>("conge_annuel");
+  const [duree, setDuree] = useState<"jours" | "demi">("jours");
+  const [demi, setDemi] = useState<"matin" | "apres_midi">("matin");
   const [dateDebut, setDateDebut] = useState("");
   const [dateFin, setDateFin] = useState("");
   const [heureSortie, setHeureSortie] = useState("");
@@ -205,79 +228,60 @@ function NouvelleDemandeDialog({ userId, onDone }: { userId: string; onDone: () 
   const [motif, setMotif] = useState("");
   const [loading, setLoading] = useState(false);
 
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    
-    // Validation commune
-    if (!motif.trim()) {
-      return toast.error("Merci d'indiquer le motif de votre demande");
-    }
-    
-    // Validation spécifique à l'avance
-    if (type === "avance") {
-      if (!montantAvance || parseFloat(montantAvance) <= 0) {
-        return toast.error("Veuillez entrer un montant valide pour l'avance");
-      }
-      if (!dateDebut) {
-        return toast.error("Veuillez sélectionner une date");
-      }
-    }
-    
-    // Validation pour les autres types
-    if (type === "sortie_anticipee" && !heureSortie) {
-      return toast.error("Veuillez indiquer l'heure de sortie");
-    }
-    
-    if (type === "conge_annuel" && (!dateDebut || !dateFin)) {
-      return toast.error("Veuillez sélectionner les dates de début et fin");
-    }
+  // Motif : plus demandé pour un congé ni pour une avance ; facultatif sinon
+  const avecMotif = type === "sortie_anticipee" || type === "absence_exceptionnelle";
+  const avecDemi = type === "conge_annuel" || type === "absence_exceptionnelle";
+  const estDemi = avecDemi && duree === "demi";
 
-    setLoading(true);
-    
-    // Construire l'objet de la demande
-    const demandeData: any = {
-      user_id: userId,
-      type,
-      motif,
-    };
+  const nbJours =
+    type !== "conge_annuel"
+      ? 0
+      : estDemi
+        ? dateDebut ? 0.5 : 0
+        : dateDebut && dateFin && dateFin >= dateDebut
+          ? Math.round((new Date(dateFin).getTime() - new Date(dateDebut).getTime()) / 86400000) + 1
+          : 0;
 
-    // Ajouter les champs selon le type
-    if (type === "avance") {
-      demandeData.date_debut = dateDebut;
-      demandeData.date_fin = dateDebut;
-      demandeData.montant = parseFloat(montantAvance);
-      demandeData.heure_sortie = null;
-      demandeData.heure_retour = null;
-    } else if (type === "sortie_anticipee") {
-      demandeData.date_debut = dateDebut;
-      demandeData.date_fin = dateDebut;
-      demandeData.heure_sortie = heureSortie;
-      demandeData.heure_retour = heureRetour || null;
-      demandeData.montant = null;
-    } else {
-      demandeData.date_debut = dateDebut;
-      demandeData.date_fin = dateFin;
-      demandeData.heure_sortie = null;
-      demandeData.heure_retour = null;
-      demandeData.montant = null;
-    }
-
-    const { error } = await supabase.from("demandes").insert(demandeData);
-    
-    setLoading(false);
-    if (error) {
-      console.error("Error creating demande:", error);
-      return toast.error(error.message);
-    }
-    
-    toast.success("Demande envoyée");
-    setOpen(false);
+  const reinitialiser = () => {
     setMotif("");
     setDateDebut("");
     setDateFin("");
     setHeureSortie("");
     setHeureRetour("");
     setMontantAvance("");
+    setDuree("jours");
+    setDemi("matin");
+  };
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!dateDebut) return toast.error("Choisissez une date");
+    if (type === "avance" && (!montantAvance || parseFloat(montantAvance) <= 0))
+      return toast.error("Indiquez le montant de l'avance");
+    if (type === "sortie_anticipee" && !heureSortie) return toast.error("Indiquez l'heure de sortie");
+    if (avecDemi && !estDemi && (!dateFin || dateFin < dateDebut))
+      return toast.error("Choisissez une date de fin après la date de début");
+    if (type === "conge_annuel" && solde != null && nbJours > solde)
+      return toast.error(`Solde insuffisant : ${solde.toLocaleString("fr-FR")} j disponibles`);
+
+    setLoading(true);
+    const demandeData: any = {
+      user_id: userId,
+      type,
+      motif: avecMotif && motif.trim() ? motif.trim() : null,
+      date_debut: dateDebut,
+      date_fin: type === "avance" || type === "sortie_anticipee" || estDemi ? dateDebut : dateFin,
+      heure_sortie: type === "sortie_anticipee" ? heureSortie : null,
+      heure_retour: type === "sortie_anticipee" ? heureRetour || null : null,
+      montant: type === "avance" ? parseFloat(montantAvance) : null,
+      demi_journee: estDemi ? demi : null,
+    };
+    const { error } = await supabase.from("demandes").insert(demandeData);
+    setLoading(false);
+    if (error) return toast.error(error.message);
+    toast.success("Demande envoyée");
+    setOpen(false);
+    reinitialiser();
     onDone();
   };
 
@@ -291,7 +295,7 @@ function NouvelleDemandeDialog({ userId, onDone }: { userId: string; onDone: () 
         <form onSubmit={submit} className="space-y-4">
           <div className="space-y-2">
             <Label>Type</Label>
-            <Select value={type} onValueChange={(v: any) => setType(v)}>
+            <Select value={type} onValueChange={(v: TypeDemande) => setType(v)}>
               <SelectTrigger><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="conge_annuel">Congé annuel</SelectItem>
@@ -301,13 +305,38 @@ function NouvelleDemandeDialog({ userId, onDone }: { userId: string; onDone: () 
               </SelectContent>
             </Select>
           </div>
-          
+
+          {avecDemi && (
+            <div className="grid grid-cols-2 gap-1 rounded-xl bg-secondary p-1" role="radiogroup" aria-label="Durée">
+              {(
+                [
+                  ["jours", "Jour(s) entier(s)"],
+                  ["demi", "Demi-journée"],
+                ] as const
+              ).map(([v, l]) => (
+                <button
+                  key={v}
+                  type="button"
+                  role="radio"
+                  aria-checked={duree === v}
+                  onClick={() => setDuree(v)}
+                  className={cn(
+                    "rounded-lg px-3 py-2 text-sm font-medium transition-colors",
+                    duree === v ? "bg-card text-navy shadow-sm" : "text-muted-foreground hover:text-navy",
+                  )}
+                >
+                  {l}
+                </button>
+              ))}
+            </div>
+          )}
+
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-2">
-              <Label>{type === "sortie_anticipee" ? "Date" : "Date début"}</Label>
+              <Label>{avecDemi && !estDemi ? "Du" : "Date"}</Label>
               <Input type="date" required value={dateDebut} onChange={(e) => setDateDebut(e.target.value)} />
             </div>
-            
+
             {type === "sortie_anticipee" ? (
               <div className="space-y-2">
                 <Label>Heure de sortie</Label>
@@ -316,39 +345,51 @@ function NouvelleDemandeDialog({ userId, onDone }: { userId: string; onDone: () 
             ) : type === "avance" ? (
               <div className="space-y-2">
                 <Label>Montant (DT)</Label>
-                <Input 
-                  type="number" 
-                  step="0.01" 
-                  min="0"
-                  required 
-                  value={montantAvance} 
-                  onChange={(e) => setMontantAvance(e.target.value)} 
-                  placeholder="0.00" 
-                />
+                <Input type="number" step="0.01" min="0" required value={montantAvance}
+                  onChange={(e) => setMontantAvance(e.target.value)} placeholder="0,00" />
+              </div>
+            ) : estDemi ? (
+              <div className="space-y-2">
+                <Label>Moment</Label>
+                <Select value={demi} onValueChange={(v: "matin" | "apres_midi") => setDemi(v)}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="matin">Matin</SelectItem>
+                    <SelectItem value="apres_midi">Après-midi</SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
             ) : (
               <div className="space-y-2">
-                <Label>Date fin</Label>
+                <Label>Au</Label>
                 <Input type="date" required value={dateFin} onChange={(e) => setDateFin(e.target.value)} min={dateDebut} />
               </div>
             )}
           </div>
-          
+
           {type === "sortie_anticipee" && (
             <div className="space-y-2">
-              <Label>Heure de retour (optionnel)</Label>
+              <Label>Heure de retour (facultatif)</Label>
               <Input type="time" value={heureRetour} onChange={(e) => setHeureRetour(e.target.value)} />
-              <p className="text-xs text-muted-foreground">Laissez vide si vous ne connaissez pas encore l'heure de retour</p>
             </div>
           )}
-          
-          <div className="space-y-2">
-            <Label>Motif <span className="text-destructive">*</span></Label>
-            <Textarea required value={motif} onChange={(e) => setMotif(e.target.value)} placeholder="Précisez la raison de votre demande (obligatoire)…" />
-          </div>
-          
+
+          {type === "conge_annuel" && (
+            <p className={cn("text-sm", nbJours > (solde ?? Infinity) ? "text-destructive" : "text-muted-foreground")}>
+              {nbJours > 0 ? `${nbJours.toLocaleString("fr-FR")} jour${nbJours > 1 ? "s" : ""} décompté${nbJours > 1 ? "s" : ""}` : "Choisissez les dates"}
+              {solde != null && ` · solde disponible : ${solde.toLocaleString("fr-FR", { maximumFractionDigits: 2 })} j`}
+            </p>
+          )}
+
+          {avecMotif && (
+            <div className="space-y-2">
+              <Label>Motif (facultatif)</Label>
+              <Textarea value={motif} onChange={(e) => setMotif(e.target.value)} placeholder="Quelques mots pour votre responsable" />
+            </div>
+          )}
+
           <DialogFooter>
-            <Button type="submit" disabled={loading}>Envoyer</Button>
+            <Button type="submit" disabled={loading}>{loading ? "Envoi…" : "Envoyer la demande"}</Button>
           </DialogFooter>
         </form>
       </DialogContent>

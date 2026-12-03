@@ -33,6 +33,7 @@ export type DemandeAdmin = {
   heure_retour?: string | null;
   montant?: number | null;
   motif?: string | null;
+  demi_journee?: string | null;
   image_url?: string | null;
   commentaire_admin?: string | null;
   created_at: string;
@@ -79,10 +80,13 @@ export function resumeDemande(d: DemandeAdmin) {
     d.date_debut === d.date_fin || !d.date_fin
       ? jour(d.date_debut)
       : `${jour(d.date_debut)} → ${jour(d.date_fin)}`;
+  const demi = d.demi_journee
+    ? `, demi-journée (${d.demi_journee === "apres_midi" ? "après-midi" : "matin"})`
+    : "";
   const heures = d.heure_sortie
     ? `, sortie ${d.heure_sortie.slice(0, 5)}${d.heure_retour ? `, retour ${d.heure_retour.slice(0, 5)}` : ""}`
     : "";
-  return dates + heures;
+  return dates + demi + heures;
 }
 
 export function DemandeCard({
@@ -104,7 +108,9 @@ export function DemandeCard({
   const [commentaire, setCommentaire] = useState("");
   const enAttente = d.statut === "en_attente";
   const nbJours =
-    d.kind === "demande" && d.type === "conge_annuel" ? joursOuvres(d.date_debut, d.date_fin) : 0;
+    d.kind === "demande" && d.type === "conge_annuel"
+      ? d.demi_journee ? 0.5 : joursOuvres(d.date_debut, d.date_fin)
+      : 0;
 
   const { data: imageUrl } = useQuery({
     queryKey: ["signed-justif-admin", d.image_url],
@@ -158,7 +164,7 @@ export function DemandeCard({
             {nbJours > 0 && (
               <span className="text-muted-foreground">
                 {" "}
-                ({nbJours} jour{nbJours > 1 ? "s" : ""} ouvré{nbJours > 1 ? "s" : ""})
+                ({nbJours.toLocaleString("fr-FR")} jour{nbJours > 1 ? "s" : ""}{d.demi_journee ? "" : ` ouvré${nbJours > 1 ? "s" : ""}`})
               </span>
             )}
           </div>

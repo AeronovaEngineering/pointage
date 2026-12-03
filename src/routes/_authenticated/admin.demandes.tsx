@@ -1,5 +1,9 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useQuery } from "@tanstack/react-query";
+import { confirmer } from "@/components/v2/confirmer";
+import { infoAnnulationConge } from "@/lib/journee";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
 import { useMemo, useState } from "react";
 import { CalendarCheck2, Inbox } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
@@ -207,7 +211,15 @@ function AdminDemandes() {
                         </div>
                       )}
                     </div>
-                    <StatusPill statut={d.statut} />
+                    <div className="flex shrink-0 flex-col items-end gap-1">
+                      <StatusPill statut={d.statut} />
+                      {d.kind === "demande" &&
+                        d.statut === "approuve" &&
+                        (d.type === "conge_annuel" || d.type === "absence_exceptionnelle") &&
+                        !infoAnnulationConge(d as any).termine && (
+                          <AnnulerDemande d={d} />
+                        )}
+                    </div>
                   </li>
                 ))}
               </ul>
@@ -264,5 +276,27 @@ function AdminDemandes() {
         </Panel>
       </div>
     </div>
+  );
+}
+
+// Annulation d'un congé / d'une absence déjà approuvé : les jours sont rendus au solde.
+function AnnulerDemande({ d }: { d: any }) {
+  const qc = useQueryClient();
+  const [busy, setBusy] = useState(false);
+  const annuler = async () => {
+    const info = infoAnnulationConge(d);
+    const ok = await confirmer({ titre: info.titre, texte: info.texte, ok: info.ok, danger: true });
+    if (!ok) return;
+    setBusy(true);
+    const { error } = await supabase.rpc("annuler_demande" as any, { _demande_id: d.id });
+    setBusy(false);
+    if (error) return toast.error(error.message);
+    toast.success(info.enCours ? "Congé arrêté, jours restants rendus" : "Demande annulée");
+    qc.invalidateQueries();
+  };
+  return (
+    <Button variant="ghost" size="sm" className="h-7 px-2 text-xs text-muted-foreground" disabled={busy} onClick={annuler}>
+      Annuler
+    </Button>
   );
 }

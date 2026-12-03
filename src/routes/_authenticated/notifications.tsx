@@ -466,6 +466,12 @@ function Reglages({
         title="Quoi recevoir, et où"
         description="La cloche de l'application reçoit tout. Choisissez en plus ce qui arrive sur vos appareils."
       >
+        {etat === "non_configure" && (
+          <p className="mb-3 rounded-lg bg-muted/70 px-3 py-2 text-sm text-muted-foreground">
+            Les envois sur appareil ne sont pas encore en service : ces réglages s'appliqueront dès leur mise en
+            route. En attendant, tout arrive dans la cloche.
+          </p>
+        )}
         <div className="overflow-x-auto -mx-1">
           <table className="w-full text-sm">
             <thead>
@@ -488,6 +494,7 @@ function Reglages({
                         <Switch
                           checked={p[canal]}
                           onCheckedChange={(v) => changer(c, canal, v)}
+                          disabled={etat === "non_configure"}
                           aria-label={`${CATEGORIES[c].label} sur l'appareil`}
                         />
                       </td>

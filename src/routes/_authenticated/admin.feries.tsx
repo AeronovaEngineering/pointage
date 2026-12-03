@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { confirmer } from "@/components/v2/confirmer";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
@@ -42,7 +43,7 @@ function AdminFeries() {
   };
 
   const supprimer = async (id: string) => {
-    if (!confirm("Supprimer ?")) return;
+    if (!(await confirmer({ titre: "Supprimer ce jour férié ?", ok: "Supprimer", danger: true }))) return;
     await supabase.from("jours_feries").delete().eq("id", id);
     qc.invalidateQueries({ queryKey: ["feries-list"] });
   };

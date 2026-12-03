@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { confirmer } from "@/components/v2/confirmer";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
@@ -639,7 +640,7 @@ function HorairesTab() {
   };
 
   const supprimer = async (id: string) => {
-    if (!confirm("Supprimer cet horaire spécial ?")) return;
+    if (!(await confirmer({ titre: "Supprimer cet horaire spécial ?", ok: "Supprimer", danger: true }))) return;
     try {
       await supprimerHoraireSpecial(id);
       qc.invalidateQueries({ queryKey: ["horaires-speciaux"] });

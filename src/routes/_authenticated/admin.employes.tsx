@@ -32,7 +32,7 @@ import { toast } from "sonner";
 import { formatDateFR, DEMANDE_TYPE_LABELS, DEMANDE_STATUT_LABELS, toISODate } from "@/lib/format";
 import { HeuresSupEmploye } from "@/components/HeuresSupEmploye";
 import { EmployeeCalendar } from "@/components/EmployeeCalendar";
-import { estAbsentSansPointage, estRetard, premiersPointages } from "@/lib/journee";
+import { estAbsentSansPointage, estRetard, fmtRetard, premiersPointages } from "@/lib/journee";
 import { PageHeader, UserAvatar } from "@/components/v2/ui";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
@@ -202,7 +202,7 @@ function addEmployeePresenceReport(
               ? `${hhmm(r.heure_debut_pause)} - ${hhmm(r.heure_fin_pause)}`
               : r.heure_pointage ? "non pointée" : "—";
           const statut = r.isRestDayWorked ? "Samedi / repos (x2)" : statutLabelFor(r.statut);
-          const retard = !r.isRestDayWorked && r.retard_minutes ? `${r.retard_minutes} min` : "—";
+          const retard = !r.isRestDayWorked && r.retard_minutes ? fmtRetard(r.retard_minutes) : "—";
           let temps = "—";
           let minutes: number | null = null;
           if (r.isRestDayWorked) {

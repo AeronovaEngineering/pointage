@@ -220,6 +220,7 @@ const PILL: Record<string, { label: string; cls: string }> = {
   en_attente: { label: "En attente", cls: "bg-gold-soft text-gold-deep" },
   approuve: { label: "Approuvée", cls: "bg-success/10 text-success" },
   refuse: { label: "Refusée", cls: "bg-destructive/10 text-destructive" },
+  annule: { label: "Annulée", cls: "bg-muted text-muted-foreground" },
 };
 export function StatusPill({
   statut,

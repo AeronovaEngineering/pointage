@@ -22,6 +22,7 @@ import {
   estRetard,
   fmtSolde,
   estAbsentSansPointage,
+  fmtRetard,
   minutesRetard,
   premiersPointages,
   sortieNonPointee,
@@ -331,7 +332,7 @@ function GrilleEquipe({
                           ? `${p.heure_pointage.slice(0, 5)} → ${p.heure_sortie ? p.heure_sortie.slice(0, 5) : "sortie non pointée"}`
                           : null,
                         p && minutesRetard(p) > 0 && (s === "present" || s === "retard")
-                          ? `${minutesRetard(p)} min de retard${s === "retard" ? " (compté)" : " (toléré)"}`
+                          ? `${fmtRetard(minutesRetard(p))} de retard${s === "retard" ? " (compté)" : " (toléré)"}`
                           : null,
                         p && soldeJour(p, todayISO) != null && categorieJour(p, todayISO, data?.feries) !== "repos"
                           ? `${fmtSolde(soldeJour(p, todayISO)!)} heures sup.`
@@ -512,7 +513,7 @@ function VueEmploye({ emp, onRetour }: { emp: Emp; onRetour: () => void }) {
           label="Retards"
           value={stats?.retard ?? "—"}
           tone="warning"
-          hint={stats?.retardMin ? `${stats.retardMin} min au total` : libelleMois}
+          hint={stats?.retardMin ? `${fmtRetard(stats.retardMin)} au total` : libelleMois}
         />
         <Metric
           label="Sorties non pointées"

@@ -123,3 +123,34 @@ export async function premiersPointages(ids: string[]): Promise<Map<string, stri
 export function sortieNonPointee(p: { date: string; heure_sortie?: string | null } | null | undefined, todayISO: string): boolean {
   return !!p && (!p.heure_sortie || p.heure_sortie === "22:00:00") && p.date < todayISO;
 }
+
+/** Durée de retard lisible : « 45 min », au-delà de 60 → « 5 h 01 ». */
+export function fmtRetard(minutes: number): string {
+  const m = Math.max(0, Math.round(minutes));
+  if (m < 60) return `${m} min`;
+  return `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")}`;
+}
+
+// Annulation d'un congé approuvé : possible tant qu'il n'est pas terminé.
+// En cours : arrêté à hier, seuls les jours restants (aujourd'hui compris) sont rendus.
+export function infoAnnulationConge(d: { date_debut: string; date_fin: string; type?: string; jours_deduits?: number | string | null }) {
+  const today = new Date().toLocaleDateString("en-CA", { timeZone: "Africa/Tunis" });
+  const termine = d.date_fin < today;
+  const enCours = !termine && d.date_debut < today;
+  const jours = Number(d.jours_deduits ?? 0);
+  const restants = enCours
+    ? Math.min(jours, Math.round((new Date(d.date_fin).getTime() - new Date(today).getTime()) / 86400000) + 1)
+    : jours;
+  const hier = new Date(new Date(today).getTime() - 86400000).toLocaleDateString("fr-FR", { day: "2-digit", month: "2-digit" });
+  const conge = d.type === "conge_annuel";
+  return {
+    termine,
+    enCours,
+    titre: enCours ? (conge ? "Arrêter ce congé ?" : "Arrêter cette absence ?") : conge ? "Annuler ce congé ?" : "Annuler cette absence ?",
+    texte: [
+      enCours ? `Il se terminera hier (${hier}) ; les jours déjà pris restent comptés.` : null,
+      conge && restants > 0 ? `${restants.toLocaleString("fr-FR")} j seront rendus au solde.` : null,
+    ].filter(Boolean).join(" ") || undefined,
+    ok: enCours ? (conge ? "Arrêter le congé" : "Arrêter l'absence") : conge ? "Annuler le congé" : "Annuler l'absence",
+  };
+}
