@@ -234,7 +234,7 @@ function BilansTab({ annee }: { annee: number }) {
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <Stat label="Total à payer" value={fmtDT(t.tot)} strong />
         <Stat label="Heures sup." value={fmtDT(t.hs)} sub={`solde ${fmtDuree(t.h, true)}`} />
-        <Stat label="Samedis / repos + lignes" value={fmtDT(t.rep + t.pr)} />
+        <Stat label="Samedis / repos " value={fmtDT(t.rep + t.pr)} />
         <Stat label="Bilans validés" value={`${t.v} / ${bilans.length}`} />
       </div>
 
