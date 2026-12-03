@@ -27,6 +27,8 @@ import {
   premiersPointages,
   sortieNonPointee,
   soldeJour,
+  demisDepuis,
+  fondDemi,
 } from "@/lib/journee";
 import { Metric, PageHeader, Panel, UserAvatar } from "@/components/v2/ui";
 import { cn } from "@/lib/utils";
@@ -175,9 +177,9 @@ function GrilleEquipe({
           .lte("date", end),
         supabase
           .from("demandes")
-          .select("user_id,date_debut,date_fin")
+          .select("user_id,date_debut,date_fin,demi_journee")
           .eq("statut", "approuve")
-          .eq("type", "conge_annuel")
+          .in("type", ["conge_annuel", "absence_exceptionnelle"])
           .lte("date_debut", end)
           .gte("date_fin", start),
         supabase.from("jours_feries").select("date,libelle").gte("date", start).lte("date", end),
@@ -185,7 +187,8 @@ function GrilleEquipe({
       const pts2 = new Map<string, any>();
       (pts ?? []).forEach((p: any) => pts2.set(`${p.user_id}|${p.date}`, p));
       const conge = new Set<string>();
-      (conges ?? []).forEach((c: any) => {
+      const demis = demisDepuis((conges ?? []) as any, true);
+      ((conges ?? []) as any[]).filter((c) => !c.demi_journee).forEach((c: any) => {
         const d = new Date(`${c.date_debut}T12:00:00`);
         const f = new Date(`${c.date_fin}T12:00:00`);
         while (d <= f) {
@@ -193,7 +196,7 @@ function GrilleEquipe({
           d.setDate(d.getDate() + 1);
         }
       });
-      return { pts: pts2, conge, feries: new Map((feries ?? []).map((f) => [f.date, f.libelle])) };
+      return { pts: pts2, conge, demis, feries: new Map((feries ?? []).map((f) => [f.date, f.libelle])) };
     },
   });
 
@@ -208,7 +211,7 @@ function GrilleEquipe({
     const iso = toISODate(d);
     const p = data?.pts.get(`${uid}|${iso}`);
     if (p?.statut === "present" || p?.statut === "retard")
-      return estRetard(p, data?.feries) ? "retard" : "present";
+      return estRetard(p, data?.feries, data?.demis.get(`${uid}|${iso}`)) ? "retard" : "present";
     if (p?.statut && p.statut in CELL) return p.statut;
     if (data?.conge.has(`${uid}|${iso}`)) return "conge";
     if (data?.feries.has(iso)) return "ferie";
@@ -350,6 +353,7 @@ function GrilleEquipe({
                         .filter(Boolean)
                         .join(" · ");
                       const cat = categorieJour(p, todayISO, data?.feries);
+                      const demi = data?.demis.get(`${e.id}|${iso}`);
                       return (
                         <td
                           key={iso}
@@ -360,8 +364,9 @@ function GrilleEquipe({
                         >
                           <button
                             type="button"
-                            title={titre}
+                            title={demi ? `${titre} · demi-journée de congé (${demi === "matin" ? "matin" : "après-midi"})` : titre}
                             aria-label={titre}
+                            style={fondDemi(demi)}
                             onClick={() => onChoisir(e.id)}
                             className={cn(
                               "relative mx-auto block h-[22px] w-[22px] rounded-md",

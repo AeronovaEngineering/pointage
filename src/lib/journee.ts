@@ -1,3 +1,4 @@
+import type React from "react";
 // Couleur d'une journée selon le temps travaillé (et non l'heure d'arrivée),
 // et règle du retard (compté à partir de 08:30:01 ; minutes affichées depuis 08:00).
 //
@@ -41,8 +42,13 @@ export function estJourRepos(iso: string, feries?: { has: (d: string) => boolean
 }
 
 /** Retard compté : arrivée après 08:30:00, en semaine. */
-export function estRetard(p: P | null | undefined, feries?: { has: (d: string) => boolean }): boolean {
-  return !!p?.heure_pointage && p.heure_pointage > "08:30:00" && !estJourRepos(p.date, feries);
+export function estRetard(
+  p: P | null | undefined,
+  feries?: { has: (d: string) => boolean },
+  demi?: "matin" | "apres_midi" | null,
+): boolean {
+  const seuil = demi === "matin" ? "13:05:00" : "08:30:00";
+  return !!p?.heure_pointage && p.heure_pointage > seuil && !estJourRepos(p.date, feries);
 }
 
 /** Minutes de retard affichées (depuis 08:00), 0 si à l'heure. */
@@ -153,4 +159,33 @@ export function infoAnnulationConge(d: { date_debut: string; date_fin: string; t
     ].filter(Boolean).join(" ") || undefined,
     ok: enCours ? (conge ? "Arrêter le congé" : "Arrêter l'absence") : conge ? "Annuler le congé" : "Annuler l'absence",
   };
+}
+
+// ---------------------------------------------------------------- Demi-journées
+export type Demi = "matin" | "apres_midi";
+
+/** Fond d'une case un jour de demi-journée : moitié « congé » (gauche = matin, droite = après-midi). */
+export function fondDemi(demi: Demi | null | undefined): React.CSSProperties | undefined {
+  if (!demi) return undefined;
+  const conge = "color-mix(in oklch, var(--color-conge) 20%, white)";
+  return {
+    backgroundImage:
+      demi === "matin"
+        ? `linear-gradient(to right, ${conge} 50%, transparent 50%)`
+        : `linear-gradient(to right, transparent 50%, ${conge} 50%)`,
+  };
+}
+
+/** Heure à partir de laquelle le retard est compté (tolérance comprise). */
+export function seuilRetard(demi?: Demi | null): string {
+  return demi === "matin" ? "13:05:00" : "08:30:00";
+}
+
+/** Liste des demi-journées approuvées : Map clé → demi (clé = date, ou user|date). */
+export function demisDepuis(rows: { user_id?: string; date_debut: string; demi_journee?: string | null }[], avecUser = false) {
+  const m = new Map<string, Demi>();
+  rows.forEach((r) => {
+    if (r.demi_journee) m.set(avecUser ? `${r.user_id}|${r.date_debut}` : r.date_debut, r.demi_journee as Demi);
+  });
+  return m;
 }

@@ -65,21 +65,25 @@ export function PointageActions({ userId }: { userId: string }) {
     },
   });
 
-  const { data: congeAujourdhui } = useQuery({
+  // Congé aujourd'hui : journée entière (pointage fermé) ou demi-journée (matin / après-midi)
+  const { data: congeJour } = useQuery({
     queryKey: ["conge-aujourdhui", userId, today],
     queryFn: async () => {
       const { data } = await supabase
         .from("demandes")
-        .select("id")
+        .select("id,demi_journee")
         .eq("user_id", userId)
-        .eq("type", "conge_annuel")
+        .in("type", ["conge_annuel", "absence_exceptionnelle"])
         .eq("statut", "approuve")
         .lte("date_debut", today)
-        .gte("date_fin", today)
-        .maybeSingle();
-      return !!data;
+        .gte("date_fin", today);
+      const rows = (data ?? []) as unknown as { id: string; demi_journee: string | null }[];
+      if (rows.some((r) => !r.demi_journee)) return { entier: true, demi: null as string | null };
+      return { entier: false, demi: rows[0]?.demi_journee ?? null };
     },
   });
+  const congeAujourdhui = !!congeJour?.entier;
+  const demi = congeJour?.demi ?? null;
 
   // Horaire du jour (séance unique, Ramadan…) ; 08:00–17:00 par défaut
   const { data: horaire } = useQuery({
@@ -97,8 +101,16 @@ export function PointageActions({ userId }: { userId: string }) {
       return data as { heure_debut: string; heure_fin: string; libelle: string } | null;
     },
   });
-  const debut = hhmm(horaire?.heure_debut) ?? "08:00";
-  const fin = hhmm(horaire?.heure_fin) ?? "17:00";
+  const debutNormal = hhmm(horaire?.heure_debut) ?? "08:00";
+  const finNormal = hhmm(horaire?.heure_fin) ?? "17:00";
+  // Demi-journée : on ne travaille que la moitié du dû, sans pause
+  //   matin en congé → 13:00–17:00 ; après-midi en congé → 08:00–12:00
+  const enMin = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+  const versHeure = (m: number) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+  const moitie =
+    (enMin(finNormal) - enMin(debutNormal) - Number((horaire as any)?.pause_minutes ?? 60)) / 2;
+  const debut = demi === "matin" ? versHeure(enMin(finNormal) - moitie) : debutNormal;
+  const fin = demi === "apres_midi" ? versHeure(enMin(debutNormal) + moitie) : finNormal;
 
   const hasArrivee = !!p?.heure_pointage;
   const hasPauseDebut = !!p?.heure_debut_pause;
@@ -214,6 +226,15 @@ export function PointageActions({ userId }: { userId: string }) {
 
   return (
     <div className="space-y-4">
+      {demi && (
+        <div className="flex items-center gap-3 rounded-xl bg-conge/8 px-4 py-3 text-sm text-navy">
+          <Palmtree className="h-5 w-5 shrink-0 text-conge" />
+          <span>
+            Demi-journée de congé ({demi === "matin" ? "matin" : "après-midi"}) : vous travaillez de{" "}
+            <b>{debut}</b> à <b>{fin}</b>, sans pause.
+          </span>
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-2">
         <StatusPill statut={pill} />
         <span className="text-sm text-muted-foreground">{isLoading ? "…" : etat}</span>
@@ -263,7 +284,7 @@ export function PointageActions({ userId }: { userId: string }) {
             </Button>
           ) : (
             <>
-              {!hasPauseDebut ? (
+              {!hasPauseDebut && !demi ? (
                 <Button
                   size="lg"
                   className="h-14 text-base rounded-xl"
@@ -276,7 +297,7 @@ export function PointageActions({ userId }: { userId: string }) {
               ) : (
                 <Button
                   size="lg"
-                  className="h-14 text-base rounded-xl"
+                  className="h-14 text-base rounded-xl sm:col-span-2"
                   disabled={busy}
                   onClick={() => setFinOuvert(true)}
                 >
@@ -284,7 +305,7 @@ export function PointageActions({ userId }: { userId: string }) {
                   Terminer ma journée
                 </Button>
               )}
-              {!hasPauseDebut && (
+              {!hasPauseDebut && !demi && (
                 <Button
                   size="lg"
                   variant="outline"

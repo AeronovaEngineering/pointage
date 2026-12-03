@@ -23,6 +23,8 @@ import {
   estJourRepos,
   premiersPointages,
   soldeJour,
+  demisDepuis,
+  fondDemi,
 } from "@/lib/journee";
 import { cn } from "@/lib/utils";
 
@@ -96,16 +98,17 @@ export function EmployeeCalendar({
           .lte("date", end),
         supabase
           .from("demandes")
-          .select("date_debut,date_fin")
+          .select("date_debut,date_fin,demi_journee")
           .eq("user_id", userId)
           .eq("statut", "approuve")
-          .eq("type", "conge_annuel")
+          .in("type", ["conge_annuel", "absence_exceptionnelle"])
           .lte("date_debut", end)
           .gte("date_fin", start),
         supabase.from("jours_feries").select("date,libelle").gte("date", start).lte("date", end),
       ]);
       const congeSet = new Set<string>();
-      (conges ?? []).forEach((c) => {
+      const demis = demisDepuis((conges ?? []) as any);
+      ((conges ?? []) as any[]).filter((c) => !c.demi_journee).forEach((c) => {
         const d = new Date(`${c.date_debut}T12:00:00`);
         const f = new Date(`${c.date_fin}T12:00:00`);
         while (d <= f) {
@@ -116,6 +119,7 @@ export function EmployeeCalendar({
       return {
         pts: new Map((pts ?? []).map((p: any) => [p.date, p])),
         congeSet,
+        demis,
         feries: new Map((feries ?? []).map((f) => [f.date, f.libelle])),
       };
     },
@@ -125,7 +129,7 @@ export function EmployeeCalendar({
     const iso = toISODate(d);
     const p = data?.pts.get(iso);
     if (p?.statut === "present" || p?.statut === "retard")
-      return estRetard(p, data?.feries) ? "retard" : "present";
+      return estRetard(p, data?.feries, data?.demis.get(iso)) ? "retard" : "present";
     if (p?.statut && p.statut in CELL) return p.statut as JourStatut;
     if (data?.congeSet.has(iso)) return "conge";
     if (data?.feries.has(iso)) return "ferie";
@@ -202,7 +206,8 @@ export function EmployeeCalendar({
                 type="button"
                 disabled={!cliquable}
                 onClick={() => setChoisi(iso)}
-                title={ferie ?? undefined}
+                title={ferie ?? (data?.demis.get(iso) ? `Demi-journée de congé (${data.demis.get(iso) === "matin" ? "matin" : "après-midi"})` : undefined)}
+                style={fondDemi(data?.demis.get(iso))}
                 className={cn(
                   "flex h-12 sm:h-16 flex-col items-start justify-between rounded-lg p-1.5 text-left transition-colors",
                   cat ? STYLE_JOUR[cat].cell : CELL[s],
@@ -213,7 +218,7 @@ export function EmployeeCalendar({
               >
                 <span className="flex w-full items-center justify-between">
                   <span className="text-xs font-semibold tabular">{d.getDate()}</span>
-                  {p && estRetard(p, data?.feries) && (
+                  {p && estRetard(p, data?.feries, data?.demis.get(iso)) && (
                     <span className="h-1.5 w-1.5 rounded-full bg-[#c2410c]" aria-label="retard" />
                   )}
                 </span>
@@ -277,7 +282,7 @@ export function EmployeeCalendar({
                 <StatusPill
                   statut={
                     pSel.statut === "present" || pSel.statut === "retard"
-                      ? estRetard(pSel, data?.feries) ? "retard" : "present"
+                      ? estRetard(pSel, data?.feries, data?.demis.get(pSel.date)) ? "retard" : "present"
                       : pSel.statut
                   }
                 />
@@ -285,7 +290,7 @@ export function EmployeeCalendar({
                   <span
                     className={cn(
                       "text-sm font-medium tabular",
-                      estRetard(pSel, data?.feries) ? COULEUR_RETARD : COULEUR_TOLERE,
+                      estRetard(pSel, data?.feries, data?.demis.get(pSel.date)) ? COULEUR_RETARD : COULEUR_TOLERE,
                     )}
                   >
                     +{fmtRetard(minutesRetard(pSel))} de retard
@@ -303,6 +308,11 @@ export function EmployeeCalendar({
                     )}
                   >
                     {fmtSolde(soldeJour(pSel, todayISO)!)} heures sup. du jour
+                  </span>
+                )}
+                {data?.demis.get(pSel.date) && (
+                  <span className="rounded-full bg-conge/10 px-2 py-0.5 text-xs font-medium text-conge">
+                    Demi-journée de congé ({data.demis.get(pSel.date) === "matin" ? "matin" : "après-midi"})
                   </span>
                 )}
                 {admin && estJourRepos(pSel.date, data?.feries) && (
