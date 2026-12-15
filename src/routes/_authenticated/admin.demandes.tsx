@@ -40,6 +40,7 @@ const TYPES: { key: string; label: string }[] = [
   { key: "tous", label: "Toutes" },
   { key: "conge_annuel", label: "Congés" },
   { key: "sortie_anticipee", label: "Sorties" },
+  { key: "correction_pointage", label: "Corrections" },
   { key: "absence_exceptionnelle", label: "Absences" },
   { key: "avance", label: "Avances" },
   { key: "justificatif", label: "Justificatifs" },

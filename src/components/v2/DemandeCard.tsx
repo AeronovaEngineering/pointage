@@ -19,6 +19,7 @@ import {
 } from "@/components/ui/dialog";
 import { StatusPill, UserAvatar } from "@/components/v2/ui";
 import { cn } from "@/lib/utils";
+import { libelleSortie } from "@/lib/journee";
 
 export type DemandeAdmin = {
   id: string;
@@ -34,6 +35,7 @@ export type DemandeAdmin = {
   montant?: number | null;
   motif?: string | null;
   demi_journee?: string | null;
+  pause_minutes?: number | null;
   image_url?: string | null;
   commentaire_admin?: string | null;
   created_at: string;
@@ -76,6 +78,14 @@ export function resumeDemande(d: DemandeAdmin) {
   if (d.kind === "justificatif") return jour(d.date_concernee);
   if (d.type === "avance")
     return d.montant ? `${Number(d.montant).toLocaleString("fr-FR")} DT` : "Montant non précisé";
+  if (d.type === "correction_pointage")
+    return [
+      jour(d.date_debut),
+      d.heure_sortie ? `sortie ${d.heure_sortie.slice(0, 5)}` : null,
+      d.pause_minutes == null ? null : d.pause_minutes === 0 ? "pause non prise" : `pause ${d.pause_minutes} min`,
+    ]
+      .filter(Boolean)
+      .join(" · ");
   const dates =
     d.date_debut === d.date_fin || !d.date_fin
       ? jour(d.date_debut)
@@ -107,6 +117,23 @@ export function DemandeCard({
   const [noteOuverte, setNoteOuverte] = useState(false);
   const [commentaire, setCommentaire] = useState("");
   const enAttente = d.statut === "en_attente";
+  const estCorrection = d.kind === "demande" && d.type === "correction_pointage";
+  const [sortieAdmin, setSortieAdmin] = useState(d.heure_sortie?.slice(0, 5) ?? "");
+  const [pauseAdmin, setPauseAdmin] = useState(d.pause_minutes == null ? "" : String(d.pause_minutes));
+  // Pour une correction : ce qui a été pointé ce jour-là
+  const { data: pointe } = useQuery({
+    queryKey: ["pointage-du-jour", d.user_id, d.date_debut],
+    enabled: estCorrection && enAttente && !compact,
+    queryFn: async () => {
+      const { data } = await supabase
+        .from("pointages")
+        .select("heure_pointage,heure_debut_pause,heure_fin_pause,heure_sortie")
+        .eq("user_id", d.user_id)
+        .eq("date", d.date_debut!)
+        .maybeSingle();
+      return data;
+    },
+  });
   const nbJours =
     d.kind === "demande" && d.type === "conge_annuel"
       ? d.demi_journee ? 0.5 : joursOuvres(d.date_debut, d.date_fin)
@@ -130,10 +157,25 @@ export function DemandeCard({
             _approuve: approuve,
             _commentaire: com || undefined,
           })
-        : await supabase.rpc(approuve ? "approuver_demande" : "refuser_demande", {
-            _demande_id: d.id,
-            _commentaire: com || undefined,
-          });
+        : await (async () => {
+            // Correction : l'admin a pu ajuster la sortie / la pause avant d'approuver
+            if (approuve && estCorrection) {
+              const sortie = sortieAdmin || null;
+              const pause = pauseAdmin === "" ? null : Number(pauseAdmin);
+              if (sortie !== (d.heure_sortie?.slice(0, 5) ?? null) || pause !== (d.pause_minutes ?? null)) {
+                const r = await supabase.rpc("ajuster_correction" as any, {
+                  _demande_id: d.id,
+                  _sortie: sortie,
+                  _pause: pause,
+                });
+                if (r.error) return r;
+              }
+            }
+            return supabase.rpc(approuve ? "approuver_demande" : "refuser_demande", {
+              _demande_id: d.id,
+              _commentaire: com || undefined,
+            });
+          })();
     setBusy(null);
     if (error) return toast.error(error.message);
     toast.success(
@@ -172,6 +214,43 @@ export function DemandeCard({
             <p className={cn("mt-1.5 text-sm text-muted-foreground", compact && "line-clamp-1")}>
               « {d.motif} »
             </p>
+          )}
+
+          {estCorrection && enAttente && !compact && (
+            <div className="mt-2 rounded-lg bg-muted/60 p-2.5 text-sm">
+              <div className="text-xs text-muted-foreground">
+                Pointé ce jour-là : arrivée {pointe?.heure_pointage?.slice(0, 5) ?? "—"} · pause{" "}
+                {pointe?.heure_debut_pause
+                  ? `${pointe.heure_debut_pause.slice(0, 5)}–${pointe.heure_fin_pause?.slice(0, 5) ?? "…"}`
+                  : "non pointée"}{" "}
+                · sortie {libelleSortie(pointe?.heure_sortie, d.date_debut)}
+              </div>
+              <div className="mt-2 flex flex-wrap items-end gap-3">
+                <label className="text-xs text-muted-foreground">
+                  Sortie retenue
+                  <input
+                    type="time"
+                    value={sortieAdmin}
+                    onChange={(e) => setSortieAdmin(e.target.value)}
+                    className="mt-0.5 block h-8 rounded-md border bg-card px-2 text-sm text-navy"
+                  />
+                </label>
+                <label className="text-xs text-muted-foreground">
+                  Pause retenue (min)
+                  <input
+                    type="number"
+                    min={0}
+                    max={240}
+                    step={5}
+                    value={pauseAdmin}
+                    placeholder="inchangée"
+                    onChange={(e) => setPauseAdmin(e.target.value)}
+                    className="mt-0.5 block h-8 w-28 rounded-md border bg-card px-2 text-sm text-navy"
+                  />
+                </label>
+                <span className="text-xs text-muted-foreground">Ajustable avant d'approuver.</span>
+              </div>
+            </div>
           )}
 
           {enAttente && !compact && (nbJours > 0 || autresAbsents.length > 0) && (

@@ -19,6 +19,7 @@ export const DEMANDE_TYPE_LABELS: Record<string, string> = {
   sortie_anticipee: "Sortie anticipée",
   absence_exceptionnelle: "Absence exceptionnelle",
   avance: "Demande d'avance",
+  correction_pointage: "Correction de pointage",
 };
 
 export const DEMANDE_STATUT_LABELS: Record<string, string> = {

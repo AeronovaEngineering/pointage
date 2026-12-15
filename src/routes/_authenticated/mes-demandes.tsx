@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { confirmer } from "@/components/v2/confirmer";
-import { infoAnnulationConge } from "@/lib/journee";
+import { infoAnnulationConge, libelleSortie } from "@/lib/journee";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
@@ -17,7 +17,7 @@ import { toast } from "sonner";
 import { DEMANDE_TYPE_LABELS, formatDateFR, majuscule } from "@/lib/format";
 import { EmptyState, Metric, PageHeader, PageSkeleton, Panel, RowsSkeleton, StatusPill } from "@/components/v2/ui";
 import { cn } from "@/lib/utils";
-import { Plus, Upload, FileCheck, Palmtree, DoorOpen, CalendarX2, Banknote, Stethoscope } from "lucide-react";
+import { Plus, Upload, FileCheck, Palmtree, DoorOpen, CalendarX2, Banknote, Stethoscope, ClockAlert } from "lucide-react";
 
 export const Route = createFileRoute("/_authenticated/mes-demandes")({
   component: MesDemandes,
@@ -26,6 +26,7 @@ export const Route = createFileRoute("/_authenticated/mes-demandes")({
 const TYPE_ICON: Record<string, typeof Palmtree> = {
   conge_annuel: Palmtree,
   sortie_anticipee: DoorOpen,
+  correction_pointage: ClockAlert,
   absence_exceptionnelle: CalendarX2,
   avance: Banknote,
 };
@@ -151,6 +152,11 @@ function MesDemandes() {
                             {jourCourt(d.date_debut)}{d.date_debut !== d.date_fin ? ` → ${jourCourt(d.date_fin)}` : ""}
                             {(d as any).demi_journee ? `, demi-journée (${DEMI_LABEL[(d as any).demi_journee] ?? ""})` : ""}
                             {d.heure_sortie ? `, sortie à ${d.heure_sortie.slice(0, 5)}` : ""}
+                            {(d as any).type === "correction_pointage" && (d as any).pause_minutes != null
+                              ? (d as any).pause_minutes === 0
+                                ? ", pas de pause"
+                                : `, pause ${(d as any).pause_minutes} min`
+                              : ""}
                             {d.heure_retour ? `, retour à ${d.heure_retour.slice(0, 5)}` : ""}
                             {nb > 0 && d.statut === "approuve" ? ` (${nb} j)` : ""}
                           </>}
@@ -215,7 +221,7 @@ function SignedImage({ path, bucket }: { path: string; bucket: string }) {
 const DEMI_LABEL: Record<string, string> = { matin: "matin", apres_midi: "après-midi" };
 
 function NouvelleDemandeDialog({ userId, solde, onDone }: { userId: string; solde?: number; onDone: () => void }) {
-  type TypeDemande = "conge_annuel" | "sortie_anticipee" | "absence_exceptionnelle" | "avance";
+  type TypeDemande = "conge_annuel" | "sortie_anticipee" | "absence_exceptionnelle" | "avance" | "correction_pointage";
   const [open, setOpen] = useState(false);
   const [type, setType] = useState<TypeDemande>("conge_annuel");
   const [duree, setDuree] = useState<"jours" | "demi">("jours");
@@ -227,9 +233,45 @@ function NouvelleDemandeDialog({ userId, solde, onDone }: { userId: string; sold
   const [montantAvance, setMontantAvance] = useState("");
   const [motif, setMotif] = useState("");
   const [loading, setLoading] = useState(false);
+  // Correction de pointage : sortie réelle et durée de pause ("" = inchangée, "0" = non prise)
+  const [pauseCorr, setPauseCorr] = useState<string>("");
+  const estCorrection = type === "correction_pointage";
+  const aujourdhuiISO = new Date().toLocaleDateString("en-CA", { timeZone: "Africa/Tunis" });
+  const minCorrection = new Date(Date.now() - 31 * 86400000).toLocaleDateString("en-CA", { timeZone: "Africa/Tunis" });
+  const { data: pointeJour } = useQuery({
+    queryKey: ["mon-pointage-jour", userId, dateDebut],
+    enabled: estCorrection && !!dateDebut,
+    queryFn: async () => {
+      const { data } = await supabase
+        .from("pointages")
+        .select("heure_pointage,heure_debut_pause,heure_fin_pause,heure_sortie")
+        .eq("user_id", userId)
+        .eq("date", dateDebut)
+        .maybeSingle();
+      return data ?? null;
+    },
+  });
 
   // Motif : plus demandé pour un congé ni pour une avance ; facultatif sinon
-  const avecMotif = type === "sortie_anticipee" || type === "absence_exceptionnelle";
+  const avecMotif = type === "sortie_anticipee" || type === "absence_exceptionnelle" || type === "correction_pointage";
+
+  // Erreurs de la correction de pointage, affichées sous les champs (en français)
+  const ddmmyyyy = (iso: string) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}`;
+  const erreurDate =
+    estCorrection && dateDebut && (dateDebut < minCorrection || dateDebut > aujourdhuiISO)
+      ? dateDebut > aujourdhuiISO
+        ? "On ne peut pas corriger un jour à venir."
+        : `Correction possible sur les 31 derniers jours seulement : choisissez une date à partir du ${ddmmyyyy(minCorrection)}.`
+      : null;
+  const erreurJour =
+    estCorrection && dateDebut && !erreurDate && pointeJour === null
+      ? "Aucune arrivée pointée ce jour-là : la correction n'est pas possible. Adressez-vous à l'administration."
+      : null;
+  const erreurSortie =
+    estCorrection && heureSortie && pointeJour?.heure_pointage && `${heureSortie}:00` <= pointeJour.heure_pointage
+      ? `La sortie doit être après votre arrivée (${pointeJour.heure_pointage.slice(0, 5)}).`
+      : null;
+  const erreurCorrection = erreurDate ?? erreurJour ?? erreurSortie;
   const avecDemi = type === "conge_annuel" || type === "absence_exceptionnelle";
   const estDemi = avecDemi && duree === "demi";
 
@@ -251,6 +293,7 @@ function NouvelleDemandeDialog({ userId, solde, onDone }: { userId: string; sold
     setMontantAvance("");
     setDuree("jours");
     setDemi("matin");
+    setPauseCorr("");
   };
 
   const submit = async (e: React.FormEvent) => {
@@ -259,6 +302,9 @@ function NouvelleDemandeDialog({ userId, solde, onDone }: { userId: string; sold
     if (type === "avance" && (!montantAvance || parseFloat(montantAvance) <= 0))
       return toast.error("Indiquez le montant de l'avance");
     if (type === "sortie_anticipee" && !heureSortie) return toast.error("Indiquez l'heure de sortie");
+    if (estCorrection && !heureSortie && pauseCorr === "")
+      return toast.error("Indiquez l'heure de sortie ou la durée de la pause");
+    if (erreurCorrection) return;
     if (avecDemi && !estDemi && (!dateFin || dateFin < dateDebut))
       return toast.error("Choisissez une date de fin après la date de début");
     if (type === "conge_annuel" && solde != null && nbJours > solde)
@@ -270,8 +316,9 @@ function NouvelleDemandeDialog({ userId, solde, onDone }: { userId: string; sold
       type,
       motif: avecMotif && motif.trim() ? motif.trim() : null,
       date_debut: dateDebut,
-      date_fin: type === "avance" || type === "sortie_anticipee" || estDemi ? dateDebut : dateFin,
-      heure_sortie: type === "sortie_anticipee" ? heureSortie : null,
+      date_fin: type === "avance" || type === "sortie_anticipee" || estCorrection || estDemi ? dateDebut : dateFin,
+      heure_sortie: type === "sortie_anticipee" || estCorrection ? heureSortie || null : null,
+      pause_minutes: estCorrection && pauseCorr !== "" ? Number(pauseCorr) : null,
       heure_retour: type === "sortie_anticipee" ? heureRetour || null : null,
       montant: type === "avance" ? parseFloat(montantAvance) : null,
       demi_journee: estDemi ? demi : null,
@@ -292,7 +339,7 @@ function NouvelleDemandeDialog({ userId, solde, onDone }: { userId: string; sold
       </DialogTrigger>
       <DialogContent>
         <DialogHeader><DialogTitle>Nouvelle demande</DialogTitle></DialogHeader>
-        <form onSubmit={submit} className="space-y-4">
+        <form onSubmit={submit} noValidate className="space-y-4">
           <div className="space-y-2">
             <Label>Type</Label>
             <Select value={type} onValueChange={(v: TypeDemande) => setType(v)}>
@@ -302,6 +349,7 @@ function NouvelleDemandeDialog({ userId, solde, onDone }: { userId: string; sold
                 <SelectItem value="sortie_anticipee">Sortie anticipée</SelectItem>
                 <SelectItem value="absence_exceptionnelle">Absence exceptionnelle</SelectItem>
                 <SelectItem value="avance">Demande d'avance</SelectItem>
+                <SelectItem value="correction_pointage">Correction de pointage (sortie, pause)</SelectItem>
               </SelectContent>
             </Select>
           </div>
@@ -334,10 +382,28 @@ function NouvelleDemandeDialog({ userId, solde, onDone }: { userId: string; sold
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-2">
               <Label>{avecDemi && !estDemi ? "Du" : "Date"}</Label>
-              <Input type="date" required value={dateDebut} onChange={(e) => setDateDebut(e.target.value)} />
+              <Input
+                type="date"
+                required
+                value={dateDebut}
+                onChange={(e) => setDateDebut(e.target.value)}
+                aria-invalid={!!erreurDate}
+                className={cn(erreurDate && "border-destructive ring-1 ring-destructive/30")}
+              />
             </div>
 
-            {type === "sortie_anticipee" ? (
+            {estCorrection ? (
+              <div className="space-y-2">
+                <Label>Heure de sortie réelle</Label>
+                <Input
+                  type="time"
+                  value={heureSortie}
+                  onChange={(e) => setHeureSortie(e.target.value)}
+                  aria-invalid={!!erreurSortie}
+                  className={cn(erreurSortie && "border-destructive ring-1 ring-destructive/30")}
+                />
+              </div>
+            ) : type === "sortie_anticipee" ? (
               <div className="space-y-2">
                 <Label>Heure de sortie</Label>
                 <Input type="time" required value={heureSortie} onChange={(e) => setHeureSortie(e.target.value)} />
@@ -367,6 +433,44 @@ function NouvelleDemandeDialog({ userId, solde, onDone }: { userId: string; sold
             )}
           </div>
 
+          {estCorrection && (
+            <>
+              <div className="space-y-2">
+                <Label>Pause prise</Label>
+                <Select value={pauseCorr === "" ? "inchangee" : pauseCorr} onValueChange={(v) => setPauseCorr(v === "inchangee" ? "" : v)}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="inchangee">Ne pas modifier</SelectItem>
+                    <SelectItem value="0">Pas de pause</SelectItem>
+                    {[15, 20, 30, 45, 60, 75, 90].map((m) => (
+                      <SelectItem key={m} value={String(m)}>
+                        {m} min
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              {erreurCorrection && (
+                <p role="alert" className="rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm font-medium text-destructive">
+                  {erreurCorrection}
+                </p>
+              )}
+              {dateDebut && !erreurDate && pointeJour && (
+                <p className="rounded-lg bg-muted/60 px-3 py-2 text-sm text-muted-foreground">
+                  {pointeJour
+                    ? `Pointé ce jour-là : arrivée ${pointeJour.heure_pointage?.slice(0, 5) ?? "—"} · pause ${
+                        pointeJour.heure_debut_pause
+                          ? `${pointeJour.heure_debut_pause.slice(0, 5)}–${pointeJour.heure_fin_pause?.slice(0, 5) ?? "…"}`
+                          : "non pointée"
+                      } · sortie ${libelleSortie(pointeJour.heure_sortie, dateDebut)}`
+                    : pointeJour === null
+                      ? "Aucune arrivée pointée ce jour-là : la correction n'est pas possible."
+                      : "…"}
+                </p>
+              )}
+            </>
+          )}
+
           {type === "sortie_anticipee" && (
             <div className="space-y-2">
               <Label>Heure de retour (facultatif)</Label>
@@ -389,7 +493,7 @@ function NouvelleDemandeDialog({ userId, solde, onDone }: { userId: string; sold
           )}
 
           <DialogFooter>
-            <Button type="submit" disabled={loading}>{loading ? "Envoi…" : "Envoyer la demande"}</Button>
+            <Button type="submit" disabled={loading || !!erreurCorrection}>{loading ? "Envoi…" : "Envoyer la demande"}</Button>
           </DialogFooter>
         </form>
       </DialogContent>

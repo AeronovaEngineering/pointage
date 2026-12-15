@@ -146,7 +146,7 @@ export function buildBilanHeuresSupPDF(bilan: BilanHeuresSup, emp: EmployeeInfo)
   doc.setFontSize(8);
   doc.setTextColor(...GRAY);
   doc.text(
-    `Heure sup. : salaire ${bilan.salaire_base.toFixed(3)} DT ÷ 22 ÷ 8 × 1,25 = ${bilan.taux_heure_sup.toFixed(3)} DT. ` +
+    `Heure sup. : salaire ${bilan.salaire_base.toFixed(3)} DT ÷ 22 ÷ 8 × ${Number(bilan.details?.majoration ?? 1.25).toLocaleString("fr-FR")} = ${bilan.taux_heure_sup.toFixed(3)} DT. ` +
       `Samedi / repos : 2 × (salaire ÷ 22 = ${bilan.taux_journalier.toFixed(3)} DT).`,
     L,
     (doc as any).lastAutoTable.finalY + 5,

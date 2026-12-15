@@ -221,6 +221,11 @@ export function PointageActions({ userId }: { userId: string }) {
     pill = p!.statut === "retard" ? "retard" : "present";
   }
 
+  // Pas de pause un jour de demi-journée, ni après 16:00 (elle compte alors comme non prise)
+  const HEURE_LIMITE_PAUSE = "16:00";
+  const pausePossible = !demi && maintenant < HEURE_LIMITE_PAUSE;
+  if (hasArrivee && !hasSortie && !hasPauseDebut && !demi && !pausePossible)
+    etat += " Après 16:00, la pause n'est plus possible.";
   const busy = loading !== null;
   const Spin = <Loader2 className="h-5 w-5 animate-spin" />;
 
@@ -284,7 +289,7 @@ export function PointageActions({ userId }: { userId: string }) {
             </Button>
           ) : (
             <>
-              {!hasPauseDebut && !demi ? (
+              {!hasPauseDebut && pausePossible ? (
                 <Button
                   size="lg"
                   className="h-14 text-base rounded-xl"
@@ -305,7 +310,7 @@ export function PointageActions({ userId }: { userId: string }) {
                   Terminer ma journée
                 </Button>
               )}
-              {!hasPauseDebut && !demi && (
+              {!hasPauseDebut && pausePossible && (
                 <Button
                   size="lg"
                   variant="outline"

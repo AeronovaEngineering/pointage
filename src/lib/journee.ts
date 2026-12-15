@@ -189,3 +189,10 @@ export function demisDepuis(rows: { user_id?: string; date_debut: string; demi_j
   });
   return m;
 }
+
+/** Sortie affichée : une sortie non pointée (vide ou automatique 22:00) est comptée 17:00 (14:00 en août 2026). */
+export function libelleSortie(sortie: string | null | undefined, date?: string | null): string {
+  if (sortie && sortie !== "22:00:00") return sortie.slice(0, 5);
+  const fin = date && date >= "2026-08-01" && date <= "2026-08-31" ? "14:00" : "17:00";
+  return `non pointée (comptée ${fin})`;
+}

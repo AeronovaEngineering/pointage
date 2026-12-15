@@ -460,7 +460,7 @@ function BilanDialog({
         <div className="text-xs sm:text-sm text-muted-foreground">
           Du {fmtDateFR(bilan.periode_debut)} au {fmtDateFR(bilan.periode_fin)} · heure sup.{" "}
           {bilan.taux_heure_sup.toFixed(3)} DT
-          {bilan.details?.taux_personnalise ? " (taux fixé)" : " (125 %)"} · heure normale{" "}
+          {bilan.details?.taux_personnalise ? " (taux fixé)" : ` (${Math.round(Number((bilan.details as any)?.majoration ?? 1.25) * 100)} %)`} · heure normale{" "}
           {(bilan.details?.taux_horaire ?? bilan.taux_journalier / 8).toFixed(3)} DT
         </div>
 
@@ -476,7 +476,7 @@ function BilanDialog({
             <Ligne label={`Solde négatif reporté de ${bilan.annee - 1}`} value={fmtDuree(bilan.report_minutes, true)} />
           )}
           <Ligne
-            label={`Heures sup. (125 %) · solde ${fmtDuree(Math.round(bilan.heures * 60), true)}${bilan.heures < 0 ? ` → rien à payer, reporté sur ${bilan.annee + 1}` : ""}`}
+            label={`Heures sup. (${Math.round(Number((bilan.details as any)?.majoration ?? 1.25) * 100)} %) · solde ${fmtDuree(Math.round(bilan.heures * 60), true)}${bilan.heures < 0 ? ` → rien à payer, reporté sur ${bilan.annee + 1}` : ""}`}
             value={fmtDT(bilan.montant_heures_sup)}
           />
           <Ligne
@@ -692,7 +692,8 @@ function HorairesTab() {
             </li>
             <li>Samedi, dimanche, férié travaillé : hors solde ; la journée est payée double (2 × salaire ÷ 22).</li>
             <li>
-              Paiement : solde positif × (salaire ÷ 22 ÷ 8 × 1,25), ou le taux fixé pour la personne. Un solde
+              Paiement : solde positif × (salaire ÷ 22 ÷ 8), sans majoration (× 1), ou le taux fixé pour la
+              personne. Un solde
               négatif en fin d'année est reporté sur l'année suivante. Primes déjà versées non reprises ;
               ajoutez une ligne (ex. prime de fin d'année) dans le bilan.
             </li>

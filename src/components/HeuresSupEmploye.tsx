@@ -216,7 +216,7 @@ function Kpi({
   );
 }
 
-// Taux d'une heure sup. : automatique (salaire ÷ 22 ÷ 8 × 125 %) ou fixé à la main
+// Taux d'une heure sup. : automatique (salaire ÷ 22 ÷ 8 × majoration de l'année) ou fixé à la main
 function TauxKpi({ userId, calc }: { userId: string; calc: { taux_heure_sup: number; taux_personnalise: boolean } }) {
   const qc = useQueryClient();
   const [edition, setEdition] = useState(false);
@@ -258,7 +258,11 @@ function TauxKpi({ userId, calc }: { userId: string; calc: { taux_heure_sup: num
           <div className="text-xl sm:text-2xl font-semibold mt-1">{fmtDT(calc.taux_heure_sup)}</div>
         )}
         <div className="text-xs text-muted-foreground mt-0.5 flex flex-wrap gap-x-2">
-          <span>{calc.taux_personnalise ? "taux fixé" : "salaire ÷ 22 ÷ 8 × 125 %"}</span>
+          <span>
+            {calc.taux_personnalise
+              ? "taux fixé"
+              : `salaire ÷ 22 ÷ 8 × ${Number((calc as any).majoration ?? 1.25).toLocaleString("fr-FR")}`}
+          </span>
           {!edition && (
             <button type="button" className="underline hover:text-navy" onClick={() => { setValeur(String(calc.taux_heure_sup)); setEdition(true); }}>
               modifier
