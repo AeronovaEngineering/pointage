@@ -341,15 +341,6 @@ function FicheEditor({
           <span className="font-semibold flex items-center gap-2"><Wallet className="w-4 h-4" />Net à payer</span>
           <span className="text-xl font-bold text-primary">{net.toFixed(2)} DT</span>
         </div>
-        {Number(fiche.prime_repas ?? 0) > 0 && (
-          <div className="flex justify-between items-center rounded-lg border px-4 py-2 text-sm">
-            <span>
-              Prime de repas (carte Pluxee)
-              <span className="ml-2 text-xs text-muted-foreground">hors net, versée sur la carte</span>
-            </span>
-            <span className="font-semibold tabular">{Number(fiche.prime_repas).toFixed(2)} DT</span>
-          </div>
-        )}
 
         <div className="flex flex-wrap gap-2 justify-end">
           <Button

@@ -59,11 +59,6 @@ function MesFichesPaie() {
                 <div className="text-sm text-white/65">Dernière fiche, {moisLabel(derniere.mois).toLowerCase()}</div>
                 <div className="mt-1 text-[2.2rem] font-semibold leading-none tabular tracking-tight">{fmtNet(derniere.net_a_payer)}</div>
                 <div className="mt-1 text-sm text-white/65">net à payer</div>
-                {Number(derniere.prime_repas ?? 0) > 0 && (
-                  <div className="mt-2 text-sm text-white/80">
-                    + {fmtNet(Number(derniere.prime_repas))} sur la carte Pluxee (repas)
-                  </div>
-                )}
               </div>
               <Button className="bg-gold text-navy-deep hover:bg-gold/90" onClick={() => downloadFichePaiePDF(derniere, infos(derniere))}>
                 <Download className="h-4 w-4" />
@@ -84,7 +79,6 @@ function MesFichesPaie() {
                       <div className="font-medium text-navy">{moisLabel(f.mois)}</div>
                       <div className="text-sm text-muted-foreground tabular">
                         {fmtNet(f.net_a_payer)}
-                        {Number(f.prime_repas ?? 0) > 0 && ` · + ${fmtNet(Number(f.prime_repas))} Pluxee`}
                       </div>
                     </div>
                     <Button variant="ghost" size="sm" onClick={() => downloadFichePaiePDF(f, infos(f))}>
