@@ -130,6 +130,7 @@ export function EmployeeCalendar({
     const p = data?.pts.get(iso);
     if (p?.statut === "present" || p?.statut === "retard")
       return estRetard(p, data?.feries, data?.demis.get(iso)) ? "retard" : "present";
+    if (p?.statut === "absent" && data?.congeSet.has(iso)) return "conge";
     if (p?.statut && p.statut in CELL) return p.statut as JourStatut;
     if (data?.congeSet.has(iso)) return "conge";
     if (data?.feries.has(iso)) return "ferie";
@@ -283,7 +284,9 @@ export function EmployeeCalendar({
                   statut={
                     pSel.statut === "present" || pSel.statut === "retard"
                       ? estRetard(pSel, data?.feries, data?.demis.get(pSel.date)) ? "retard" : "present"
-                      : pSel.statut
+                      : pSel.statut === "absent" && data?.congeSet.has(pSel.date)
+                        ? "conge"
+                        : pSel.statut
                   }
                 />
                 {minutesRetard(pSel) > 0 && !estJourRepos(pSel.date) && (

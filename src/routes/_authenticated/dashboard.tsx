@@ -126,13 +126,30 @@ function EmployeeDashboard({
   const { data: semaine, isLoading: semaineLoading } = useQuery({
     queryKey: ["ma-semaine", userId, joursSemaine[0]],
     queryFn: async () => {
-      const { data } = await supabase
-        .from("pointages")
-        .select("date,statut,heure_pointage,heure_sortie")
-        .eq("user_id", userId)
-        .gte("date", joursSemaine[0])
-        .lte("date", joursSemaine[4]);
-      return new Map((data ?? []).map((p: any) => [p.date, p]));
+      const [{ data }, { data: conges }] = await Promise.all([
+        supabase
+          .from("pointages")
+          .select("date,statut,heure_pointage,heure_sortie")
+          .eq("user_id", userId)
+          .gte("date", joursSemaine[0])
+          .lte("date", joursSemaine[4]),
+        supabase
+          .from("demandes")
+          .select("date_debut,date_fin,demi_journee")
+          .eq("user_id", userId)
+          .eq("statut", "approuve")
+          .in("type", ["conge_annuel", "absence_exceptionnelle"])
+          .lte("date_debut", joursSemaine[4])
+          .gte("date_fin", joursSemaine[0]),
+      ]);
+      const congeSet = new Set(
+        joursSemaine.filter((iso) =>
+          ((conges ?? []) as any[]).some(
+            (c) => !c.demi_journee && c.date_debut <= iso && iso <= c.date_fin,
+          ),
+        ),
+      );
+      return { pts: new Map((data ?? []).map((p: any) => [p.date, p])), congeSet };
     },
   });
 
@@ -275,11 +292,15 @@ function EmployeeDashboard({
       <Panel title="Ma semaine">
         <div className="grid grid-cols-5 gap-2">
           {joursSemaine.map((iso, i) => {
-            const p = semaine?.get(iso);
+            const p = semaine?.pts.get(iso);
             const futur = iso > today;
             const estAujourdhui = iso === today;
-            const statut =
-              p?.statut ?? (futur || (estAujourdhui && new Date().getHours() < 17) ? null : "absent");
+            // Un congé approuvé l'emporte sur « absent »
+            const enConge = semaine?.congeSet.has(iso) && (!p || p.statut === "absent");
+            const statut = enConge
+              ? "conge"
+              : (p?.statut ??
+                (futur || (estAujourdhui && new Date().getHours() < 17) ? null : "absent"));
             return (
               <div
                 key={iso}
@@ -369,9 +390,9 @@ async function statsDuMois(userId: string) {
       .lte("date", endStr),
     supabase
       .from("demandes")
-      .select("date_debut,date_fin")
+      .select("date_debut,date_fin,demi_journee")
       .eq("user_id", userId)
-      .eq("type", "conge_annuel")
+      .in("type", ["conge_annuel", "absence_exceptionnelle"])
       .eq("statut", "approuve")
       .lte("date_debut", endStr)
       .gte("date_fin", startStr),
@@ -379,11 +400,13 @@ async function statsDuMois(userId: string) {
   ]);
   const parDate = new Map((pointagesResult.data ?? []).map((p: any) => [p.date, p]));
   const congeDates = new Set<string>();
+  const congeJoursEntiers = new Set<string>();
   (congesResult.data ?? []).forEach((c: any) => {
     const cur = new Date(`${c.date_debut}T12:00:00`);
     const fin = new Date(`${c.date_fin}T12:00:00`);
     while (cur <= fin) {
       congeDates.add(toISODate(cur));
+      if (!c.demi_journee) congeJoursEntiers.add(toISODate(cur));
       cur.setDate(cur.getDate() + 1);
     }
   });
@@ -395,7 +418,8 @@ async function statsDuMois(userId: string) {
     const dow = cur.getDay();
     if (dow !== 0 && dow !== 6 && !feries.has(iso) && cur <= now) {
       const p = parDate.get(iso);
-      if (p)
+      if (p?.statut === "absent" && congeJoursEntiers.has(iso)) counts.conge += 1;
+      else if (p)
         counts[p.statut as keyof typeof counts] =
           (counts[p.statut as keyof typeof counts] ?? 0) + 1;
       else if (congeDates.has(iso)) counts.conge += 1;
