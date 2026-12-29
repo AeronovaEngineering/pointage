@@ -1,8 +1,3 @@
-// Carte de pointage V2 : la journée en trajectoire + UN bouton principal qui
-// propose toujours la prochaine étape (arrivée → pause → reprise → sortie).
-// Règles inchangées côté serveur (pointer_action : GPS, congé, doublons).
-// Changement V2 : la sortie n'est plus bloquée si la pause n'a pas été pointée
-// (pause prise sur chantier) ; elle est alors comptée comme prise.
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Coffee, Loader2, LogIn, LogOut, MapPin, Palmtree, Play, CheckCircle2 } from "lucide-react";
@@ -223,9 +218,13 @@ export function PointageActions({ userId }: { userId: string }) {
 
   // Pas de pause un jour de demi-journée, ni après 16:00 (elle compte alors comme non prise)
   const HEURE_LIMITE_PAUSE = "16:00";
-  const pausePossible = !demi && maintenant < HEURE_LIMITE_PAUSE;
-  if (hasArrivee && !hasSortie && !hasPauseDebut && !demi && !pausePossible)
-    etat += " Après 16:00, la pause n'est plus possible.";
+  const HEURE_DEBUT_PAUSE = "11:00";
+  const pausePossible =
+    !demi && maintenant >= HEURE_DEBUT_PAUSE && maintenant < HEURE_LIMITE_PAUSE;
+    if (hasArrivee && !hasSortie && !hasPauseDebut && !demi) {
+      if (maintenant < HEURE_DEBUT_PAUSE) etat += " La pause sera disponible à partir de 11:00.";
+      else if (maintenant >= HEURE_LIMITE_PAUSE) etat += " Après 16:00, la pause n'est plus possible.";
+    }
   const busy = loading !== null;
   const Spin = <Loader2 className="h-5 w-5 animate-spin" />;
 
